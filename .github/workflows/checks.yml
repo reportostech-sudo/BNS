@@ -1,0 +1,90 @@
+name: Application checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: nirman_ci
+          POSTGRES_PASSWORD: disposable-ci-password
+          POSTGRES_DB: nirman_ci
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U nirman_ci -d nirman_ci"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm run lint
+      - run: npm run format:check
+      - name: Prepare production runtime bundle
+        run: npm run build:production
+      - run: npm test
+      - name: Apply migrations to the disposable database
+        run: node scripts/setup-db.js
+        env:
+          DATABASE_URL: postgresql://nirman_ci:disposable-ci-password@127.0.0.1:5432/nirman_ci
+      - name: PostgreSQL business workflows and concurrency
+        run: npm run test:postgres
+        env:
+          TEST_DATABASE_URL: postgresql://nirman_ci:disposable-ci-password@127.0.0.1:5432/nirman_ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:browser
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: browser-test-report
+          path: |
+            playwright-report/
+            test-results/
+      - name: Build production image
+        run: docker build -t nirman:ci .
+      - name: Save tested image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: docker save nirman:ci | gzip > "${RUNNER_TEMP}/tested-image.tar.gz"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: tested-image
+          path: ${{ runner.temp }}/tested-image.tar.gz
+          retention-days: 1
+  publish:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    concurrency: publish-tested-image
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tested-image
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker load -i tested-image.tar.gz
+          docker tag nirman:ci "$image:$GITHUB_SHA"
+          docker push "$image:$GITHUB_SHA"
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [ "$head" = "$GITHUB_SHA" ]; then
+            docker tag nirman:ci "$image:tested"
+            docker push "$image:tested"
+          fi

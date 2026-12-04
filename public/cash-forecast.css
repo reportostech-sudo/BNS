@@ -1,0 +1,138 @@
+.cash-metrics,
+.cash-cost-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+  margin: 18px 0;
+}
+.cash-metrics article,
+.cash-cost-strip article {
+  padding: 16px;
+  border: 1px solid #dce6da;
+  border-radius: 9px;
+  background: #fff;
+}
+.cash-metrics span,
+.cash-cost-strip span {
+  display: block;
+  color: #6c7c70;
+  font-size: 12px;
+}
+.cash-metrics b,
+.cash-cost-strip b {
+  display: block;
+  margin: 7px 0;
+  color: #244f39;
+  font-size: 19px;
+}
+.cash-metrics small,
+.cash-cost-strip small {
+  display: block;
+  color: #78857c;
+}
+.cash-negative {
+  color: #a44435;
+  font-weight: 650;
+}
+.cash-negative small {
+  display: block;
+}
+.cash-chart-card {
+  padding: 18px;
+  margin: 20px 0;
+}
+.cash-chart {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(62px, 1fr));
+  height: 280px;
+  gap: 8px;
+  align-items: end;
+  overflow-x: auto;
+  padding: 18px 8px 0;
+  border-bottom: 1px solid #dbe5d8;
+}
+.cash-chart-month {
+  display: grid;
+  grid-template-rows: 210px auto auto;
+  min-width: 62px;
+  text-align: center;
+  gap: 5px;
+}
+.cash-chart-bars {
+  display: flex;
+  align-items: end;
+  justify-content: center;
+  gap: 3px;
+}
+.cash-chart-bars i {
+  display: block;
+  width: 24%;
+  min-height: 2px;
+  border-radius: 3px 3px 0 0;
+}
+.cash-chart .planned,
+.cash-legend .planned:before {
+  background: #367555;
+}
+.cash-chart .provisional,
+.cash-legend .provisional:before {
+  background: #d09a55;
+}
+.cash-chart .actual,
+.cash-legend .actual:before {
+  background: #7d91ad;
+}
+.cash-chart-month b {
+  font-size: 10px;
+  white-space: nowrap;
+}
+.cash-chart-month small {
+  font-size: 9px;
+  color: #748178;
+}
+.cash-legend {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin: 14px 8px;
+  color: #65766a;
+  font-size: 12px;
+}
+.cash-legend span:before {
+  content: '';
+  display: inline-block;
+  width: 13px;
+  height: 8px;
+  margin-right: 5px;
+  border-radius: 2px;
+}
+.cash-revisions {
+  padding: 18px;
+  margin-top: 20px;
+}
+.cash-revisions > summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+.cash-plan-row {
+  display: grid;
+  grid-template-columns: 160px 1fr 180px auto;
+  gap: 10px;
+  align-items: end;
+  padding: 10px 0;
+  border-bottom: 1px solid #e5ebe3;
+}
+@media (max-width: 750px) {
+  .cash-plan-row {
+    grid-template-columns: 1fr;
+  }
+  .cash-chart {
+    grid-template-columns: repeat(12, 70px);
+  }
+  .cash-metrics {
+    grid-template-columns: 1fr 1fr;
+  }
+  .cash-metrics b {
+    font-size: 16px;
+  }
+}

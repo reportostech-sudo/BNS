@@ -1,0 +1,34 @@
+# Staging template. Review plan availability and costs before provisioning.
+# Each production/staging environment must use a separate DB and upload disk.
+services:
+  - type: web
+    name: nirman-staging
+    runtime: docker
+    plan: starter
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health/ready
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: MANAGED_LOCAL_POSTGRES
+        value: "false"
+      - key: PUBLIC_ORIGIN
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      # Bootstrap only for a fresh database. Remove password after initial setup.
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_USERNAME
+        value: admin
+      - key: ADMIN_PASSWORD
+        sync: false
+    disk:
+      name: nirman-staging-files
+      mountPath: /app/data
+      sizeGB: 10

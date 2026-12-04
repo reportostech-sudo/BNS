@@ -1,0 +1,114 @@
+.report-builder-create {
+  padding-bottom: 18px;
+  margin-bottom: 20px;
+}
+.report-builder-create form {
+  display: grid;
+  grid-template-columns: 1fr 220px auto;
+  gap: 12px;
+  align-items: end;
+  padding: 0 20px;
+}
+.site-report-preview {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.site-report-preview .detail-body {
+  display: block;
+}
+.site-report-section {
+  padding: 15px 0;
+  border-bottom: 1px solid #e4ebe2;
+}
+.site-report-section h3 {
+  margin: 0 0 10px;
+  color: #315c43;
+}
+.site-report-section article {
+  padding: 9px 0;
+  border-bottom: 1px dashed #e5ebe3;
+}
+.site-report-section article:last-child {
+  border: 0;
+}
+.site-report-section article small {
+  display: block;
+  color: #718175;
+  margin-top: 3px;
+}
+.site-report-section article p {
+  margin: 5px 0;
+}
+.site-report-photos {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+.site-report-photos figure {
+  margin: 0;
+  border: 1px solid #dce5da;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.site-report-photos img {
+  display: block;
+  width: 100%;
+  height: 160px;
+  object-fit: cover;
+}
+.site-report-photos figcaption {
+  padding: 8px;
+  font-size: 12px;
+}
+.site-report-actions {
+  grid-template-columns: repeat(4, minmax(120px, 1fr));
+}
+.site-report-actions a {
+  text-align: center;
+  text-decoration: none;
+}
+@media (max-width: 750px) {
+  .report-builder-create form {
+    grid-template-columns: 1fr;
+    padding: 0 14px;
+  }
+  .site-report-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .site-report-photos {
+    grid-template-columns: 1fr;
+  }
+}
+.dpr-editor {
+  display: grid;
+  gap: 12px;
+}
+.dpr-editor > h3 {
+  margin: 18px 0 0;
+}
+.dpr-editor > .btn {
+  justify-self: start;
+}
+.dpr-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  padding: 16px;
+  margin-bottom: 12px;
+  border: 1px solid #d9e5dc;
+  border-radius: 10px;
+  background: #f8fbf8;
+}
+.dpr-row .wide {
+  grid-column: 1 / -1;
+}
+.dpr-row [data-remove-row] {
+  justify-self: start;
+}
+@media (max-width: 760px) {
+  .dpr-row {
+    grid-template-columns: 1fr;
+  }
+}

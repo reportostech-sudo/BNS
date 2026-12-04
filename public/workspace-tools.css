@@ -1,0 +1,192 @@
+.workspace-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid #dce5de;
+  border-radius: 8px;
+  background: #fff;
+  color: #244c3d;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.approval-workflow-card {
+  margin: 20px 0;
+}
+.approval-workflow-card td small {
+  display: block;
+  margin-top: 4px;
+  color: #718175;
+}
+.approval-delegations {
+  padding: 18px;
+  border-top: 1px solid #e5ebe3;
+}
+.approval-delegations > summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+.workflow-step {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid #dae5d8;
+  border-radius: 8px;
+}
+.workflow-step legend {
+  padding: 0 6px;
+  font-weight: 650;
+  color: #315c43;
+}
+@media (max-width: 750px) {
+  .workflow-step {
+    grid-template-columns: 1fr;
+  }
+  .approval-workflow-card .card-head .actions {
+    display: grid;
+    width: 100%;
+    grid-template-columns: 1fr 1fr;
+  }
+  .approval-workflow-card .card-head .actions .btn {
+    width: 100%;
+  }
+}
+.workspace-tool svg {
+  width: 19px;
+  height: 19px;
+  flex-shrink: 0;
+}
+.workspace-tool .reminder-count {
+  background: #b74432;
+  color: #fff;
+  border-radius: 10px;
+  padding: 2px 6px;
+  font-size: 11px;
+}
+.workspace-search-body {
+  padding: 18px 24px;
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1;
+}
+.workspace-search-filters {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 12px;
+}
+#global-search-query {
+  font-size: 17px;
+  min-height: 48px;
+}
+#global-search-results,
+.reminder-results {
+  list-style: none;
+  margin: 12px 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+#global-search-results button,
+.reminder-results > li > button {
+  position: relative;
+  display: grid;
+  gap: 5px;
+  width: 100%;
+  text-align: left;
+  border: 1px solid #dce5de;
+  border-radius: 9px;
+  padding: 14px 34px 14px 14px;
+  background: #f8faf7;
+  color: #244234;
+}
+#global-search-results button:hover,
+.reminder-results > li > button:hover {
+  background: #edf4eb;
+  border-color: #b8cdbb;
+}
+#global-search-results small,
+.reminder-results small {
+  font-size: 12px;
+  color: #61786a;
+  overflow-wrap: anywhere;
+}
+#global-search-results strong,
+.reminder-results strong {
+  overflow-wrap: anywhere;
+}
+.search-category {
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  font-size: 10px;
+  font-weight: 700;
+  color: #718b79;
+}
+.search-result-arrow {
+  position: absolute;
+  right: 12px;
+  top: 40%;
+  color: #688071;
+}
+.reminder-tabs {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin: 12px 0;
+}
+.reminder-stage {
+  font-size: 11px;
+  font-weight: 700;
+  justify-self: start;
+  border-radius: 5px;
+  padding: 3px 7px;
+  background: #edf1ec;
+  color: #516b56;
+}
+.reminder-stage.reminder {
+  background: #fff0ce;
+  color: #885e1a;
+}
+.reminder-stage.escalated {
+  background: #ffe3dc;
+  color: #a33627;
+}
+.notification-item .reminder-stage {
+  font-style: normal;
+  display: inline-block;
+  margin-top: 4px;
+}
+@media (max-width: 1050px) {
+  .workspace-tool .workspace-tool-label {
+    display: none;
+  }
+  .workspace-tool {
+    min-width: 40px;
+    justify-content: center;
+  }
+  .top-actions > .date {
+    display: none;
+  }
+}
+@media (max-width: 750px) {
+  .workspace-tool {
+    min-height: 44px;
+    padding: 7px;
+  }
+  .workspace-search-body {
+    padding: 14px;
+  }
+  .workspace-search-filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .reminder-tabs .btn {
+    min-height: 44px;
+    font-size: 12px;
+  }
+  .workspace-search-body select {
+    font-size: 16px;
+  }
+}

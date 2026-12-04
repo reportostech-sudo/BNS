@@ -1,0 +1,15 @@
+**
+!Dockerfile
+!.dockerignore
+!package.json
+!package-lock.json
+!*.js
+eslint.config.js
+playwright.config.js
+!public/
+!public/**
+!db/
+!db/**
+!scripts/
+!scripts/reset-password.js
+!scripts/check-email.js

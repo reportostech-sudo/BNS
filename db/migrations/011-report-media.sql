@@ -1,0 +1,3 @@
+ALTER TABLE daily_reports ALTER COLUMN quantity DROP NOT NULL;
+ALTER TABLE daily_reports ALTER COLUMN unit DROP NOT NULL;
+ALTER TABLE daily_reports ADD COLUMN IF NOT EXISTS attachments jsonb NOT NULL DEFAULT '[]';

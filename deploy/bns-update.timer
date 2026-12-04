@@ -1,0 +1,10 @@
+[Unit]
+Description=Poll the tested BNS release channel
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=30s
+Unit=bns-update.service
+
+[Install]
+WantedBy=timers.target

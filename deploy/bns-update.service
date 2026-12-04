@@ -1,0 +1,9 @@
+[Unit]
+Description=Check and apply requested BNS production release
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/bns
+EnvironmentFile=/opt/bns/updater.env
+ExecStart=/usr/bin/python3 /opt/bns/update-production.py

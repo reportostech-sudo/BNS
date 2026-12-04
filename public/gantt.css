@@ -1,0 +1,206 @@
+.gantt-card {
+  margin: 22px 0;
+  padding: 18px;
+  border: 1px solid #dbe5d8;
+  border-radius: 10px;
+  background: #fff;
+}
+.gantt-legend {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: #607167;
+}
+.gantt-legend span:before {
+  content: '';
+  display: inline-block;
+  width: 18px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 4px;
+}
+.gantt-legend .current:before {
+  background: #367555;
+}
+.gantt-legend .baseline:before {
+  background: #9ca89a;
+}
+.gantt-legend .warning:before {
+  background: #c77944;
+}
+.gantt-scroll {
+  overflow-x: auto;
+  margin-top: 14px;
+  padding-bottom: 8px;
+}
+.gantt-chart {
+  display: grid;
+  grid-template-columns: minmax(150px, 220px) minmax(720px, 1fr);
+  min-width: 900px;
+  align-items: center;
+}
+.gantt-axis-label,
+.gantt-axis {
+  height: 36px;
+  border-bottom: 1px solid #dce5da;
+  color: #68786d;
+  font-size: 11px;
+}
+.gantt-axis-label {
+  padding: 10px 8px;
+  font-weight: 650;
+}
+.gantt-axis {
+  position: relative;
+  background: repeating-linear-gradient(
+    to right,
+    transparent 0,
+    transparent calc(100% / var(--gantt-days) - 1px),
+    #edf1eb calc(100% / var(--gantt-days) - 1px),
+    #edf1eb calc(100% / var(--gantt-days))
+  );
+}
+.gantt-axis > span {
+  position: absolute;
+  top: 9px;
+  transform: translateX(4px);
+  white-space: nowrap;
+}
+.gantt-today {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  bottom: -1000px;
+  border-left: 2px solid #c25e4a;
+  pointer-events: none;
+}
+.gantt-today b {
+  position: absolute;
+  top: -21px;
+  left: 3px;
+  color: #a44435;
+  font-size: 10px;
+}
+.gantt-label {
+  min-height: 58px;
+  padding: 9px 8px;
+  border-bottom: 1px solid #edf1eb;
+  overflow: hidden;
+}
+.gantt-label small {
+  display: block;
+  color: #78857c;
+  font-size: 10px;
+  margin-top: 3px;
+}
+.gantt-track {
+  position: relative;
+  min-height: 58px;
+  border-bottom: 1px solid #edf1eb;
+  background: repeating-linear-gradient(
+    to right,
+    transparent 0,
+    transparent calc(100% / var(--gantt-days) - 1px),
+    #f1f4ef calc(100% / var(--gantt-days) - 1px),
+    #f1f4ef calc(100% / var(--gantt-days))
+  );
+}
+.gantt-baseline {
+  position: absolute;
+  top: 10px;
+  height: 7px;
+  border-radius: 4px;
+  background: #aeb7ac;
+}
+.gantt-bar {
+  position: absolute;
+  top: 22px;
+  height: 27px;
+  min-width: 9px;
+  border: 0;
+  border-radius: 5px;
+  background: #bdd7c5;
+  box-shadow: 0 1px 3px #173d3528;
+  overflow: hidden;
+  color: #173d35;
+  cursor: grab;
+  padding: 0;
+}
+.gantt-bar > span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: #367555;
+}
+.gantt-bar > b {
+  position: relative;
+  z-index: 1;
+  font-size: 10px;
+  color: #fff;
+  text-shadow: 0 1px 2px #173d35;
+}
+.gantt-bar.has-conflict {
+  outline: 2px solid #c77944;
+}
+.gantt-bar.dragging {
+  opacity: 0.55;
+  cursor: grabbing;
+}
+.gantt-track > em {
+  position: absolute;
+  right: 4px;
+  top: 4px;
+  display: grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: #f2d4c2;
+  color: #8c3f28;
+  font-style: normal;
+  font-weight: 700;
+}
+.gantt-nudge {
+  position: absolute;
+  right: 4px;
+  bottom: 3px;
+  display: flex;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.gantt-track:hover .gantt-nudge,
+.gantt-track:focus-within .gantt-nudge {
+  opacity: 1;
+}
+.gantt-nudge button {
+  width: 25px;
+  height: 23px;
+  padding: 0;
+  border: 1px solid #ced9cc;
+  border-radius: 4px;
+  background: white;
+  color: #315c43;
+  cursor: pointer;
+}
+@media (max-width: 750px) {
+  .gantt-card {
+    padding: 13px;
+  }
+  .gantt-chart {
+    grid-template-columns: 140px 720px;
+  }
+  .gantt-nudge {
+    opacity: 1;
+  }
+  .gantt-scroll:after {
+    content: 'Swipe sideways to view the schedule';
+    display: block;
+    position: sticky;
+    left: 0;
+    width: max-content;
+    padding-top: 8px;
+    color: #7b897f;
+    font-size: 11px;
+  }
+}

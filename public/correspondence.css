@@ -1,0 +1,118 @@
+.heading-actions {
+  display: flex;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+}
+.correspondence-summary {
+  margin-bottom: 1rem;
+}
+.correspondence-overdue {
+  background: #fff8f7;
+}
+.danger-text {
+  color: #b42318 !important;
+}
+.correspondence-status {
+  display: flex;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  margin-bottom: 1rem;
+}
+.correspondence-detail section {
+  margin-top: 1.25rem;
+}
+.correspondence-detail section h3 {
+  margin-bottom: 0.45rem;
+}
+.correspondence-history {
+  border-left: 2px solid #d8e0e8;
+  padding-left: 1rem;
+}
+.correspondence-history article {
+  padding: 0.35rem 0 0.75rem;
+}
+.correspondence-history small {
+  display: block;
+  color: #667085;
+}
+.document-file {
+  display: block;
+  padding: 0.65rem;
+  border: 1px solid #d8e0e8;
+  border-radius: 8px;
+  margin: 0.35rem 0;
+}
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+.check-row input {
+  width: auto;
+}
+@media (max-width: 700px) {
+  .heading-actions {
+    width: 100%;
+  }
+  .heading-actions .btn {
+    flex: 1;
+  }
+  .correspondence-register .card-head {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .correspondence-register .segmented {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .correspondence-register .table-wrap {
+    overflow: visible;
+    padding: 0 12px 12px;
+  }
+  .correspondence-register table,
+  .correspondence-register tbody {
+    display: block;
+    min-width: 0;
+  }
+  .correspondence-register thead {
+    display: none;
+  }
+  .correspondence-register tr {
+    display: block;
+    margin: 12px 0;
+    padding: 10px 13px;
+    border: 1px solid #d8e0e8;
+    border-radius: 12px;
+  }
+  .correspondence-register td {
+    display: block;
+    padding: 7px 0;
+    border: 0;
+    white-space: normal;
+  }
+  .correspondence-register td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 3px;
+    color: #667085;
+    font-size: 11px;
+    font-weight: 700;
+  }
+  .correspondence-register td:last-child {
+    border-top: 1px solid #e7ebef;
+  }
+  .correspondence-register td:last-child .linkbutton {
+    min-height: 44px;
+    width: 100%;
+  }
+  .correspondence-detail .modal-footer {
+    display: grid;
+    grid-template-columns: 1fr;
+    overflow: visible;
+  }
+  .correspondence-detail .modal-footer .btn {
+    min-height: 44px;
+    width: 100%;
+    white-space: normal;
+  }
+}

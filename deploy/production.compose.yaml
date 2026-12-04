@@ -1,0 +1,14 @@
+services:
+  app:
+    image: ${APP_IMAGE:?Supply production-image.env}
+    env_file: ./runtime.env
+    environment:
+      NODE_ENV: production
+      UPDATE_CHANNEL_DIR: /updates
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./data:/app/data
+      - ./updates:/updates:ro
+      - ./updates/inbox:/updates/inbox:rw
+    restart: unless-stopped

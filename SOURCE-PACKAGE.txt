@@ -1,0 +1,5 @@
+Nirman Construction OS - source release
+Includes application code, schema migrations, tests, deployment templates and documentation.
+EXCLUDES: credentials, company database, uploaded files, backups, node_modules and temporary files.
+Use Node.js 24 LTS. Run npm ci. Configure your environment privately; see docs/deployment-runbook.md.
+This ZIP is NOT a company-data backup. Existing database and matching media must be migrated separately.

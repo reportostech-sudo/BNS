@@ -1,0 +1,11 @@
+ALTER TABLE equipment ADD COLUMN IF NOT EXISTS usage_mode text NOT NULL DEFAULT 'Company project' CHECK(usage_mode IN ('Company project','Rented out','Hired in'));
+ALTER TABLE equipment ADD COLUMN IF NOT EXISTS renter_name text NOT NULL DEFAULT '';
+ALTER TABLE equipment ADD COLUMN IF NOT EXISTS purchase_date date;
+ALTER TABLE equipment ADD COLUMN IF NOT EXISTS engine_no text NOT NULL DEFAULT '';
+ALTER TABLE equipment ADD COLUMN IF NOT EXISTS chassis_no text NOT NULL DEFAULT '';
+ALTER TABLE equipment ADD COLUMN IF NOT EXISTS insurer text NOT NULL DEFAULT '';
+ALTER TABLE equipment ADD COLUMN IF NOT EXISTS insurance_policy text NOT NULL DEFAULT '';
+ALTER TABLE equipment ADD COLUMN IF NOT EXISTS insurance_expiry date;
+ALTER TABLE equipment ADD COLUMN IF NOT EXISTS tax_expiry date;
+ALTER TABLE equipment ADD COLUMN IF NOT EXISTS fitness_expiry date;
+ALTER TABLE equipment ADD COLUMN IF NOT EXISTS notes text NOT NULL DEFAULT '';

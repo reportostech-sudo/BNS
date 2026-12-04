@@ -1,0 +1,49 @@
+{
+  "name": "nirman-construction-os",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:production": "node scripts/build-production.js",
+    "email:check": "node --env-file=.env scripts/check-email.js",
+    "email:preview": "node --env-file=.env scripts/preview-email.js",
+    "start": "node --env-file=.env scripts/start-app.js",
+    "dev": "node --env-file=.env scripts/start-app.js",
+    "check": "node scripts/check-source.js",
+    "test": "node --test tests/*.test.js",
+    "db:setup": "node --env-file=.env scripts/setup-db.js",
+    "backup:verify": "node scripts/verify-local-backup.js",
+    "backup:drill": "node scripts/test-local-recovery.js",
+    "db:backup:test": "node scripts/test-postgres-recovery.js",
+    "db:local:provision": "node scripts/provision-local-postgres.js",
+    "db:acceptance": "node --env-file=.env scripts/check-postgres-acceptance.js",
+    "db:cost:test": "node scripts/test-postgres-cost-control.js",
+    "start:production": "node server.js",
+    "lint": "eslint .",
+    "format": "prettier --write \"*.js\" \"public/*.js\" \"scripts/*.js\" \"tests/*.js\" \"tests/browser/*.js\" \"*.json\" \".github/workflows/*.yml\"",
+    "format:check": "prettier --check \"*.js\" \"public/*.js\" \"scripts/*.js\" \"tests/*.js\" \"tests/browser/*.js\" \"*.json\" \".github/workflows/*.yml\"",
+    "test:browser": "playwright test",
+    "test:postgres": "node scripts/test-postgres-cost-control.js"
+  },
+  "dependencies": {
+    "exceljs": "^4.4.0",
+    "nodemailer": "^10.6.1",
+    "pdfkit": "^0.17.2",
+    "pg": "^8.13.1"
+  },
+  "overrides": {
+    "uuid": "11.1.1",
+    "minimatch": "^11.0.8"
+  },
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.64.1",
+    "eslint": "^10.14.0",
+    "globals": "^17.14.0",
+    "node": "^24.22.2",
+    "prettier": "^3.9.10"
+  }
+}
