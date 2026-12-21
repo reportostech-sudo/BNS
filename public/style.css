@@ -2024,6 +2024,17 @@ button[data-route-point][aria-pressed='true'] {
   height: clamp(350px, 58vh, 620px);
   margin-bottom: 16px;
 }
+[data-vehicle-live] .fleet-map-section {
+  margin-bottom: 16px;
+}
+[data-vehicle-live] .fleet-map-section .card-head {
+  flex-wrap: wrap;
+}
+[data-vehicle-live] .fleet-map-section .card-head label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 .fleet-map-surface {
   position: absolute;
   inset: 0;

@@ -1,4 +1,4 @@
-import { chooseVehicleMap, mountGoogleVehicleMap } from './vehicle-google-map.js?v=1';
+import { chooseVehicleMap, mountGoogleVehicleMap } from './vehicle-google-map.js?v=live-gps1';
 
 const tileSize = 256;
 const maxLat = 85.05112878;
@@ -87,9 +87,13 @@ function mountOpenStreetMap(container, surface, drawOverlay, zoomTarget) {
     );
   }
 
-  function setPoints(points, fit = false) {
+  function setPoints(points, fit = false, keepView = false) {
     if (!points.length) return;
-    const origin = (points[0].position.longitude + 180) / 360;
+    if (keepView && !fit && bounds && viewZoom !== undefined) {
+      zoom = viewZoom;
+      center ??= bounds.middle;
+    }
+    const origin = (fit ? undefined : center?.x) ?? (points[0].position.longitude + 180) / 360;
     locations = points.map((row) => project(row.position, origin));
     let { x: minX, y: minY } = locations[0];
     let maxX = minX;
@@ -132,6 +136,7 @@ function mountOpenStreetMap(container, surface, drawOverlay, zoomTarget) {
   return {
     setPoints,
     centerOn(index) {
+      if (!locations[index]) return;
       center = locations[index];
       draw();
     },

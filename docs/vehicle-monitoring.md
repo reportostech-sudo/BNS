@@ -1,6 +1,8 @@
 # Vehicle monitoring
 
-Select **Fleet map** to see the last GPS position of each vehicle that matches the fleet filters. Hover, focus, or tap a marker to see the vehicle registration and status. A numbered marker groups vehicles whose positions overlap at the current zoom.
+Select **Fleet map** to watch the GPS positions of vehicles that match the fleet filters. Hover, focus, or tap a marker to see the vehicle registration and status. A numbered marker groups vehicles whose positions overlap at the current zoom. Use **Fit vehicles** to bring all matching vehicles back into view.
+
+Select **View details → Live GPS** to watch a single vehicle. **Follow vehicle** keeps it in view as it moves. Turn off following to inspect another area, or select **Center vehicle** to return to its latest position. Both maps check for new fixes every five seconds while the page is visible. The movement you see depends on how often the tracker sends GPS fixes.
 
 ### Google Maps
 
@@ -83,7 +85,7 @@ Send `POST /api/vehicle-monitoring/telemetry/<tracker-id>` with `Authorization: 
 
 Use the actual GPS fix timestamp with its time zone. Latitude, longitude, and the timestamp are required. The remaining fields are optional. A successful newer report returns `{"accepted":true}`. A report with the same timestamp or an older timestamp returns `{"accepted":false}` and leaves the latest position in place.
 
-The dashboard refreshes every 30 seconds. The offline timeout starts from the latest GPS fix and defaults to 10 minutes. Set the tracker to send more frequently than its offline timeout. If the tracker uses a proprietary protocol, configure its platform or gateway to translate its messages into this HTTP format.
+The dashboard and calculated totals such as today's distance refresh every 30 seconds. The offline timeout starts from the latest GPS fix and defaults to 10 minutes. Set the tracker to send more frequently than its offline timeout. If the tracker uses a proprietary protocol, configure its platform or gateway to translate its messages into this HTTP format.
 
 Use **Manage device** to disable a tracker or replace a lost token. Users with tracker management access can manage devices for their permitted vehicles. View-only users see GPS data for vehicles in their permitted projects.
 

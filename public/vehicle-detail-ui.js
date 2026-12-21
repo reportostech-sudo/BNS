@@ -7,7 +7,8 @@ import {
 } from './ui-utils.js';
 import { renderVehicleActivity } from './vehicle-activity-ui.js?v=engine-voltage1';
 import { renderWorkSuggestions } from './equipment-work-suggestions-ui.js?v=work-evidence1';
-import { mountVehicleRouteMap } from './vehicle-route-map.js?v=day-route1';
+import { mountVehicleRouteMap } from './vehicle-route-map.js?v=live-gps1';
+import { fleetMapMarkup, mountFleetMap } from './vehicle-fleet-map.js?v=live-gps1';
 import { mountRouteReplay, replayMarkup } from './vehicle-route-replay.js?v=day-route1';
 import { trackerAlarmLabels } from './vehicle-alert-types.js?v=1';
 
@@ -67,6 +68,7 @@ export function mountVehicleDetail({
   let routeMap;
   let replay;
   let latestVehicle = vehicle;
+  let readingsMarkup;
 
   root.innerHTML = `<button type="button" class="linkbutton vehicle-return" data-vehicle-back>← All vehicles</button>
     <div class="page-heading vehicle-detail-heading"><div><h1>${e(vehicle.name)}</h1><p class="sub">${e(vehicle.registration)} · ${e(vehicle.project_name || 'Unassigned')}</p></div>
@@ -82,7 +84,10 @@ export function mountVehicleDetail({
       <button type="button" data-vehicle-view="alerts" aria-pressed="false">GPS alerts</button>
       <button type="button" data-vehicle-view="fuel" aria-pressed="false">Fuel</button>
     </nav>
-    <section data-vehicle-live></section>
+    <section data-vehicle-live>
+      ${fleetMapMarkup(true)}
+      <div class="vehicle-live-grid"></div>
+    </section>
     <section data-vehicle-records hidden>
       <form class="vehicle-date-filter">
         <label class="field">From<input type="date" name="from" value="${range.from}" required></label>
@@ -95,6 +100,13 @@ export function mountVehicleDetail({
       <div data-vehicle-entries></div>
     </section>`;
   const live = root.querySelector('[data-vehicle-live]');
+  const liveReadings = live.querySelector('.vehicle-live-grid');
+  const liveMap = mountFleetMap(live.querySelector('[data-fleet-map-section]'), {
+    statusBadge,
+    units,
+    updated,
+    googleMaps,
+  });
   const records = root.querySelector('[data-vehicle-records]');
   const entries = root.querySelector('[data-vehicle-entries]');
   const dates = root.querySelector('form');
@@ -117,6 +129,8 @@ export function mountVehicleDetail({
   function update(row) {
     latestVehicle = row;
     root.querySelector('#gps-refresh-status').hidden = true;
+    if (view !== 'live') return;
+    liveMap.update([row]);
     const point = row.position;
     const engine = row.engine_reading;
     const readings = [
@@ -144,7 +158,7 @@ export function mountVehicleDetail({
       ],
     ];
     const time = (value) => (value ? e(updated.format(new Date(value))) : 'Awaiting update');
-    live.innerHTML = `<div class="vehicle-live-grid">
+    const markup = `
       <section class="card vehicle-detail-card"><div class="card-head"><h2>Latest position</h2>${gpsIndicators(row)}</div>
         <div class="vehicle-detail-content"><div class="vehicle-location">${point ? mapLink(point) : 'Awaiting GPS coordinates'}</div>
         <dl class="vehicle-data-list"><div><dt>GPS fix</dt><dd>${time(row.fix_at)}</dd></div>
@@ -155,8 +169,11 @@ export function mountVehicleDetail({
           .map(([label, value]) => `<div><dt>${label}</dt><dd>${e(value)}</dd></div>`)
           .join('')}</dl>
       ${row.gt06_direct ? `<aside class="vehicle-health-detail" aria-label="Tracker health">${trackerHealth(row)}</aside>` : ''}
-      </section>
-    </div>`;
+      </section>`;
+    if (markup !== readingsMarkup) {
+      liveReadings.innerHTML = markup;
+      readingsMarkup = markup;
+    }
   }
 
   function closeReplay() {
@@ -552,12 +569,17 @@ export function mountVehicleDetail({
         closeReplay();
         routeMap?.close();
         routeMap = null;
+        update(latestVehicle);
       } else load();
     };
   });
-  root.querySelector('[data-vehicle-back]').onclick = () => {
+  function closeDetail() {
+    liveMap.close();
     closeReplay();
     routeMap?.close();
+  }
+  root.querySelector('[data-vehicle-back]').onclick = () => {
+    closeDetail();
     back();
   };
   root.querySelector('[data-detail-refresh]').onclick = async (event) => {
@@ -571,7 +593,7 @@ export function mountVehicleDetail({
     }
   };
   if (manage) root.querySelector('[data-detail-manage]').onclick = manage;
-  update(vehicle);
   [...buttons].find((button) => button.dataset.vehicleView === initialView)?.click();
-  return { update };
+  update(vehicle);
+  return { update, close: closeDetail, isLive: () => view === 'live' };
 }

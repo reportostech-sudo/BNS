@@ -294,13 +294,20 @@ test('Accounts lists unlinked projects and records an advance for their customer
     page.getByRole('heading', { name: 'Projects without an Accounts customer' }),
   ).toBeVisible();
   await projectRow.getByRole('button', { name: 'Link customer' }).click();
-  const dialog = page.getByRole('dialog');
-  await expect(dialog.getByLabel('Customer name', { exact: true })).toHaveValue('');
-  await dialog.getByLabel('Customer name', { exact: true }).fill(customerName);
-  await dialog.getByRole('button', { name: 'Save customer link' }).click();
+  const linkForm = page.getByRole('dialog', { name: 'Record editor' });
+  await expect(linkForm.getByRole('combobox', { name: 'Customer', exact: true })).toHaveValue('');
+  await linkForm.getByRole('button', { name: 'Add customer', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: 'Add customer' });
+  const name = editor.getByLabel('Name', { exact: true });
+  await expect(name).toHaveValue('');
+  await name.fill(customerName);
+  await editor.getByRole('button', { name: 'Save customer', exact: true }).click();
+  await expect(editor).toHaveCount(0);
+  await linkForm.getByRole('button', { name: 'Save customer link' }).click();
   await expect(page.getByRole('heading', { name: customerName, exact: true })).toBeVisible();
 
   await projectRow.getByRole('button', { name: 'Record advance' }).click();
+  const dialog = page.getByRole('dialog');
   await expect(dialog.getByText(project.name + ' · ' + customerName)).toBeVisible();
   await dialog.getByLabel('Amount (NPR)').fill('12500');
   await dialog.getByRole('combobox', { name: 'Method', exact: true }).selectOption('Cash');
@@ -324,6 +331,84 @@ test('Accounts lists unlinked projects and records an advance for their customer
     party_id: customer.id,
     unallocated: '12500.00',
   });
+});
+
+test('live GPS moves fleet and vehicle map markers when a tracker sends new fixes', async ({
+  page,
+}) => {
+  await page.route('https://tile.openstreetmap.org/**', (route) => route.abort());
+  await login(page);
+  await page.clock.install();
+  const {
+    projects: [project],
+  } = await (await page.request.get('/api/data?include=projects')).json();
+  const suffix = randomUUID().slice(0, 8);
+  const name = 'Live tracker ' + suffix;
+  const registration = 'LIVE-' + suffix;
+  const vehicle = await mutate(page, 'site-resources/equipment', {
+    project_id: project.id,
+    name,
+    category: 'Vehicle',
+    registration,
+    ownership: 'In-house',
+    meter_unit: 'Kilometres',
+    opening_meter: 0,
+  });
+  const { id, token } = await mutate(page, 'vehicle-monitoring/devices', {
+    equipment_id: vehicle.id,
+    device_reference: suffix,
+  });
+  const base = Date.now() - 60_000;
+  async function sendFix(seconds, longitude, speed) {
+    const response = await page.request.post('/api/vehicle-monitoring/telemetry/' + id, {
+      headers: { Authorization: 'Bearer ' + token },
+      data: {
+        recorded_at: new Date(base + seconds * 1000).toISOString(),
+        latitude: 27.7,
+        longitude,
+        speed_kph: speed,
+      },
+    });
+    expect(response.ok(), await response.text()).toBeTruthy();
+    expect(await response.json()).toMatchObject({ accepted: true });
+    await page.clock.fastForward(5000);
+  }
+
+  await navigate(page, 'Vehicle monitoring');
+  await page.getByRole('button', { name: 'View details for ' + name }).click();
+  await expect(page.getByText('Waiting for the first GPS position.')).toBeVisible();
+  await expect(page.getByLabel('Follow vehicle')).toBeDisabled();
+  const marker = page.getByRole('button', { name: new RegExp(registration) });
+
+  await sendFix(0, 85.3, 0);
+  await expect(marker).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByLabel('Follow vehicle')).toBeChecked();
+  const firstLeft = await marker.evaluate((element) => element.style.left);
+  await sendFix(10, 85.3005, 24);
+  const liveMap = page.getByRole('region', { name: 'Live vehicle map' });
+  await expect(liveMap).toContainText('24 km/h', { timeout: 10_000 });
+  await expect(marker).not.toHaveCSS('left', firstLeft);
+
+  // A distant fix stays in view when following, and can leave view when disabled.
+  await sendFix(20, 85.31, 32);
+  await expect(liveMap).toContainText('32 km/h', { timeout: 10_000 });
+  await expect(marker).toHaveCSS('left', firstLeft);
+  await page.getByLabel('Follow vehicle').uncheck();
+  await sendFix(30, 85.32, 40);
+  await expect(liveMap).toContainText('40 km/h', { timeout: 10_000 });
+  await expect(marker).toHaveCount(0);
+  await page.getByRole('button', { name: 'Center vehicle' }).click();
+  await expect(marker).toBeVisible();
+
+  await page.getByRole('button', { name: /All vehicles/ }).click();
+  await page.getByLabel('Search vehicles').fill(name);
+  await page.getByRole('button', { name: 'Fleet map' }).click();
+  await expect(marker).toBeVisible();
+  const fleetLeft = await marker.evaluate((element) => element.style.left);
+  await sendFix(40, 85.3205, 48);
+  await expect
+    .poll(() => marker.evaluate((element) => element.style.left), { timeout: 10_000 })
+    .not.toBe(fleetLeft);
 });
 
 test('GPS engine settings separate key-only time, running time, and measured fuel', async ({
@@ -581,7 +666,8 @@ test('director approves equipment requests and uploads a required receipt for th
   await page.getByRole('tab', { name: 'Fuel', exact: true }).click();
   await page.getByRole('button', { name: 'Record refill', exact: true }).click();
   const form = page.locator('#fuel-fulfil-form');
-  await form.getByLabel('Receipt / fuel slip reference').fill('REFILL-' + suffix);
+  await form.getByLabel('Refill source').selectOption({ label: 'Fuel station' });
+  await form.getByLabel('Receipt / site fuel slip reference').fill('REFILL-' + suffix);
   await form.getByLabel('Total invoice amount (NPR)').fill('5000');
   const receipt = form.getByLabel('Fuel bill or payment receipt');
   const confirm = form.getByRole('button', { name: 'Confirm refill' });
@@ -1936,8 +2022,9 @@ test('approval reminders allow director timing changes and clear independently a
     await page.getByRole('button', { name: 'Save timings', exact: true }).click();
     await expect(page.locator('#modal-root')).toContainText('Remind after 8 hours');
     await page.locator('.reminder-results button').filter({ hasText: activity }).click();
-    await page.getByRole('button', { name: 'Approve report', exact: true }).click();
-    await expect(page.locator('.report-title')).toContainText('Approved');
+    const reportDialog = page.getByRole('dialog');
+    await reportDialog.getByRole('button', { name: 'Approve report', exact: true }).click();
+    await expect(reportDialog.locator('.report-title')).toContainText('Approved');
     const remaining = await (await page.request.get('/api/reminders')).json();
     expect(remaining.items.some((item) => item.id === report.id)).toBeFalsy();
   } finally {
@@ -2114,8 +2201,9 @@ test('daily report submission shows confirmation and independent reviewer can ap
     const attention = page.locator('.attention-item').filter({ hasText: activity });
     await expect(attention).toContainText('Authorized project reviewer');
     await attention.click();
-    await page.getByRole('button', { name: 'Approve report', exact: true }).click();
-    await expect(page.locator('.report-title')).toContainText('Approved');
+    const reportDialog = page.getByRole('dialog');
+    await reportDialog.getByRole('button', { name: 'Approve report', exact: true }).click();
+    await expect(reportDialog.locator('.report-title')).toContainText('Approved');
     const records = await (await reporter.request.get('/api/records/daily_reports')).json();
     expect(records.records.find((record) => record.activity === activity).status).toBe('Approved');
   } finally {

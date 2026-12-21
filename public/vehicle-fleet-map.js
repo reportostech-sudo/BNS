@@ -1,17 +1,21 @@
 import { escapeHtml as e } from './ui-utils.js';
-import { mountVehicleMap } from './vehicle-route-map.js?v=google1';
+import { mountVehicleMap } from './vehicle-route-map.js?v=live-gps1';
 
-export const fleetMapMarkup = `<section class="card fleet-map-section" data-fleet-map-section aria-labelledby="fleet-map-title">
-  <div class="card-head"><div><h2 id="fleet-map-title">Fleet map</h2><p data-fleet-map-count></p></div></div>
-  <p class="empty" data-fleet-map-empty hidden>No vehicles with a GPS position match these filters.</p>
+export const fleetMapMarkup = (
+  single = false,
+) => `<section class="card fleet-map-section" data-fleet-map-section aria-labelledby="fleet-map-title">
+  <div class="card-head"><div><h2 id="fleet-map-title">${single ? 'Live vehicle map' : 'Fleet map'}</h2><p data-fleet-map-count></p></div>
+    ${single ? '<label><input type="checkbox" data-follow-vehicle checked> Follow vehicle</label>' : ''}
+  </div>
+  <p class="empty" data-fleet-map-empty hidden>${single ? 'Waiting for the first GPS position.' : 'No vehicles with a GPS position match these filters.'}</p>
   <div class="vehicle-route fleet-map-viewport" data-fleet-map-viewport hidden>
     <div class="vehicle-route-tiles" data-route-tiles aria-hidden="true"></div>
     <div class="fleet-map-surface" data-fleet-map-surface tabindex="0" role="group"
-      aria-label="Fleet map. Use the arrow keys to pan or focus a vehicle marker for details."></div>
+      aria-label="${single ? 'Live vehicle map' : 'Fleet map'}. Use the arrow keys to pan or focus a vehicle marker for details."></div>
     <div class="vehicle-route-controls">
       <button type="button" class="btn secondary" data-route-zoom-in aria-label="Zoom in">+</button>
       <button type="button" class="btn secondary" data-route-zoom-out aria-label="Zoom out">−</button>
-      <button type="button" class="btn secondary" data-route-fit>Fit vehicles</button>
+      <button type="button" class="btn secondary" data-route-fit>${single ? 'Center vehicle' : 'Fit vehicles'}</button>
     </div>
     <section class="fleet-map-popup" data-fleet-map-popup aria-label="Vehicle map details" hidden>
       <button class="linkbutton fleet-map-popup-close" type="button" data-close-marker aria-label="Close vehicle details">×</button>
@@ -30,6 +34,7 @@ export function mountFleetMap(root, { openVehicle, statusBadge, units, updated, 
   const empty = root.querySelector('[data-fleet-map-empty]');
   const popup = root.querySelector('[data-fleet-map-popup]');
   const details = root.querySelector('[data-fleet-map-details]');
+  const follow = root.querySelector('[data-follow-vehicle]');
   let rows = [];
   let markers = new Map();
   let groups = new Map();
@@ -37,6 +42,7 @@ export function mountFleetMap(root, { openVehicle, statusBadge, units, updated, 
   let shown;
   let drag;
   let pendingFocus;
+  let followedPosition;
 
   function focusMarker() {
     if (!pendingFocus) return false;
@@ -65,7 +71,7 @@ export function mountFleetMap(root, { openVehicle, statusBadge, units, updated, 
         <span>${units(row.position.speed_kph, 'km/h')}</span>
       </div>
       <p>Last GPS fix ${e(updated.format(new Date(row.fix_at)))}</p>
-      <button class="linkbutton" type="button" data-map-details="${e(row.id)}">View details</button>
+      ${openVehicle ? `<button class="linkbutton" type="button" data-map-details="${e(row.id)}">View details</button>` : ''}
     </article>`,
       )
       .join('');
@@ -91,6 +97,20 @@ export function mountFleetMap(root, { openVehicle, statusBadge, units, updated, 
   }
 
   function drawMarkers(points, width, height) {
+    if (!width || !height || points.length !== rows.length) return;
+    if (follow?.checked && points.length) {
+      const position = rows[0].position;
+      const { x, y } = points[0];
+      const moved =
+        followedPosition &&
+        (position.latitude !== followedPosition.latitude ||
+          position.longitude !== followedPosition.longitude);
+      followedPosition = position;
+      if (moved && (x < 40 || y < 40 || x > width - 40 || y > height - 40)) {
+        map.centerOn(0);
+        return;
+      }
+    }
     const grouped = [];
     points.forEach(({ x, y }, index) => {
       if (x < 0 || y < 0 || x > width || y > height) return;
@@ -142,6 +162,13 @@ export function mountFleetMap(root, { openVehicle, statusBadge, units, updated, 
   }
 
   const map = mountVehicleMap(viewport, surface, drawMarkers, undefined, googleMaps);
+  if (follow)
+    follow.onchange = () => {
+      if (follow.checked && rows.length) {
+        followedPosition = rows[0].position;
+        map.centerOn(0);
+      }
+    };
   root.querySelector('[data-close-marker]').onclick = () => hide(true);
   details.onclick = (event) => {
     const button = event.target.closest('[data-map-details]');
@@ -197,11 +224,19 @@ export function mountFleetMap(root, { openVehicle, statusBadge, units, updated, 
       const membershipChanged =
         next.length !== rows.length || next.some((row, index) => row.id !== rows[index].id);
       rows = next;
-      count.textContent = `${rows.length} of ${visible.length} matching vehicles on map`;
+      count.textContent = follow
+        ? rows.length
+          ? `${rows[0].status} · ${units(rows[0].position.speed_kph, 'km/h')} · Last GPS fix ${updated.format(new Date(rows[0].fix_at))}`
+          : ''
+        : `${rows.length} of ${visible.length} matching vehicles on map`;
+      if (follow) follow.disabled = !rows.length;
       empty.hidden = Boolean(rows.length);
       viewport.hidden = !rows.length;
-      if (rows.length) map.setPoints(rows, membershipChanged);
-      else hide();
+      if (rows.length) map.setPoints(rows, membershipChanged, true);
+      else {
+        followedPosition = undefined;
+        hide();
+      }
     },
     focusVehicle(id) {
       pendingFocus = id;

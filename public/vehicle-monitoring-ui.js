@@ -1,12 +1,14 @@
 import { escapeHtml as e } from './ui-utils.js';
-import { mountVehicleDetail } from './vehicle-detail-ui.js?v=work-evidence1';
-import { fleetMapMarkup, mountFleetMap } from './vehicle-fleet-map.js?v=google1';
+import { mountVehicleDetail } from './vehicle-detail-ui.js?v=live-gps1';
+import { fleetMapMarkup, mountFleetMap } from './vehicle-fleet-map.js?v=live-gps1';
 import { trackerAlarmLabels } from './vehicle-alert-types.js?v=1';
 
 const endpoint = 'vehicle-monitoring';
+const liveRefreshMs = 5000;
+const fullRefreshMs = 30000;
 const updated = new Intl.DateTimeFormat('en-GB', {
   dateStyle: 'medium',
-  timeStyle: 'short',
+  timeStyle: 'medium',
   timeZone: 'Asia/Kathmandu',
 });
 const units = (value, suffix, digits = 1) =>
@@ -205,7 +207,10 @@ export async function mountVehicleMonitoring({
   let detail;
   let fleetView = 'cards';
   let fleetMap;
-  let refreshing = false;
+  let controlsMarkup;
+  let refreshRequest;
+  let fetchingLiveOnly;
+  let nextFullRefresh = 0;
 
   function openDetail(id, tab) {
     fleetMap?.close();
@@ -224,7 +229,7 @@ export async function mountVehicleMonitoring({
         <div class="vehicle-dashboard-metrics">${metrics(data.vehicles)}</div></section>`;
       return;
     }
-    const { vehicles, can_manage: canManage, equipment } = data;
+    const { vehicles, can_manage: canManage } = data;
     if (selected) {
       const vehicle = vehicles.find((row) => row.id === selected);
       if (vehicle) {
@@ -267,11 +272,10 @@ export async function mountVehicleMonitoring({
           });
         return;
       }
+      detail?.close();
       selected = detail = null;
     }
     const searchInput = root.querySelector('[data-gps-search]');
-    const keptMap = fleetMap && root.querySelector('[data-fleet-map-section]');
-    const mapFocus = keptMap?.contains(document.activeElement) ? document.activeElement : null;
     const caret =
       searchInput && document.activeElement === searchInput ? searchInput.selectionStart : null;
     const projects = new Map(
@@ -296,7 +300,7 @@ export async function mountVehicleMonitoring({
         ([key, label]) =>
           `<option value="${e(key)}" ${key === selected ? 'selected' : ''}>${e(label)}</option>`,
       ).join('');
-    root.innerHTML = `<div class="page-heading"><div><h1>Vehicle monitoring</h1><p class="sub">Latest GPS positions and device status. Updates every 30 seconds.</p></div>
+    const markup = `<div class="page-heading"><div><h1>Vehicle monitoring</h1><p class="sub">Live maps check for new tracker positions every 5 seconds.</p></div>
       <div class="actions"><button type="button" class="btn secondary" data-gps-refresh>Refresh now</button>
       ${canManage ? '<button type="button" class="btn" data-gps-register>Add GPS device</button>' : ''}</div></div>
     <p id="gps-refresh-status" class="accounts-note" role="status" hidden></p>
@@ -316,33 +320,37 @@ export async function mountVehicleMonitoring({
     <div class="fleet-view-switch" role="group" aria-label="Fleet view">
       <button type="button" class="btn secondary" data-fleet-view="cards" aria-pressed="${fleetView === 'cards'}">Vehicle cards</button>
       <button type="button" class="btn secondary" data-fleet-view="map" aria-pressed="${fleetView === 'map'}">Fleet map</button>
-    </div>
-    ${
-      fleetView === 'map'
-        ? fleetMapMarkup
-        : `<section class="vehicle-fleet" aria-labelledby="vehicle-fleet-title">
-    <div class="vehicle-fleet-heading"><h2 id="vehicle-fleet-title">Fleet status</h2><span>${visible.length} of ${vehicles.length} vehicles</span></div>
-    ${
-      visible.length
-        ? `<div class="vehicle-fleet-grid">${visible.map((row) => vehicleCard(row, canManage)).join('')}</div>`
-        : `<p class="accounts-note">${vehicles.length ? 'No vehicles match these filters.' : 'No GPS devices are linked to your vehicles yet.'}</p>`
-    }
-    </section>`
-    }`;
+    </div>`;
     if (fleetView === 'map') {
-      const mapTarget = root.querySelector('[data-fleet-map-section]');
-      if (keptMap) mapTarget.replaceWith(keptMap);
-      else
-        fleetMap = mountFleetMap(mapTarget, {
+      if (!fleetMap) {
+        root.innerHTML = `<div data-fleet-controls></div>${fleetMapMarkup()}`;
+        fleetMap = mountFleetMap(root.querySelector('[data-fleet-map-section]'), {
           openVehicle: (id) => openDetail(id, 'live'),
           statusBadge,
           units,
           updated,
           googleMaps: data.google_maps,
         });
+        controlsMarkup = undefined;
+      }
       fleetMap.update(visible);
-      if (mapFocus?.isConnected) mapFocus.focus({ preventScroll: true });
+      if (markup === controlsMarkup) {
+        root.querySelector('#gps-refresh-status').hidden = true;
+        return;
+      }
+      root.querySelector('[data-fleet-controls]').innerHTML = markup;
+      controlsMarkup = markup;
+    } else
+      root.innerHTML =
+        markup +
+        `<section class="vehicle-fleet" aria-labelledby="vehicle-fleet-title">
+    <div class="vehicle-fleet-heading"><h2 id="vehicle-fleet-title">Fleet status</h2><span>${visible.length} of ${vehicles.length} vehicles</span></div>
+    ${
+      visible.length
+        ? `<div class="vehicle-fleet-grid">${visible.map((row) => vehicleCard(row, canManage)).join('')}</div>`
+        : `<p class="accounts-note">${vehicles.length ? 'No vehicles match these filters.' : 'No GPS devices are linked to your vehicles yet.'}</p>`
     }
+    </section>`;
     root.querySelectorAll('[data-fleet-view]').forEach((button) => {
       button.onclick = () => {
         if (fleetView === button.dataset.fleetView) return;
@@ -389,7 +397,9 @@ export async function mountVehicleMonitoring({
         button.focus();
       }
     };
-    root.querySelector('[data-gps-register]')?.addEventListener('click', () => register(equipment));
+    root
+      .querySelector('[data-gps-register]')
+      ?.addEventListener('click', () => register(data.equipment));
     root.querySelectorAll('[data-gps-manage]').forEach((button) => {
       button.onclick = () => manage(vehicles.find((row) => row.id === button.dataset.gpsManage));
     });
@@ -634,11 +644,17 @@ export async function mountVehicleMonitoring({
     };
   }
 
-  async function load() {
-    if (!root.isConnected || refreshing) return;
-    refreshing = true;
+  async function fetchFleet(liveOnly) {
     try {
-      data = await api(endpoint + (dashboard ? '' : '?setup=1'));
+      const result = await api(endpoint + (dashboard || liveOnly ? '' : '?setup=1'));
+      if (liveOnly) {
+        const previous = new Map(data.vehicles.map((row) => [row.id, row]));
+        data = {
+          ...data,
+          can_manage: result.can_manage,
+          vehicles: result.vehicles.map((row) => ({ ...previous.get(row.id), ...row })),
+        };
+      } else data = result;
       draw();
     } catch (error) {
       if (!root.isConnected) return;
@@ -652,18 +668,41 @@ export async function mountVehicleMonitoring({
         root.textContent = 'Vehicle monitoring is temporarily unavailable.';
       } else {
         root.innerHTML = `<div class="page-heading"><h1>Vehicle monitoring</h1></div><p role="status">${e(error.message)}</p><button type="button" class="btn secondary">Retry</button>`;
-        root.querySelector('button').onclick = load;
+        root.querySelector('button').onclick = () => load();
       }
+    }
+  }
+
+  async function load(liveOnly = false) {
+    if (!root.isConnected) return;
+    if (refreshRequest) {
+      const needsFullRefresh = !liveOnly && fetchingLiveOnly;
+      await refreshRequest;
+      if (needsFullRefresh) await load();
+      return;
+    }
+    if (!liveOnly) nextFullRefresh = Date.now() + fullRefreshMs;
+    fetchingLiveOnly = liveOnly;
+    refreshRequest = fetchFleet(liveOnly);
+    try {
+      await refreshRequest;
     } finally {
-      refreshing = false;
+      refreshRequest = null;
     }
   }
 
   async function poll() {
-    if (!root.isConnected) return;
-    if (!document.hidden) await load();
-    if (root.isConnected) setTimeout(poll, 30000);
+    if (!root.isConnected) {
+      fleetMap?.close();
+      detail?.close();
+      return;
+    }
+    if (!document.hidden) {
+      if (Date.now() >= nextFullRefresh) await load();
+      else if (data && !dashboard && (detail?.isLive() ?? fleetView === 'map')) await load(true);
+    }
+    setTimeout(poll, dashboard ? fullRefreshMs : liveRefreshMs);
   }
   await load();
-  if (root.isConnected) setTimeout(poll, 30000);
+  if (root.isConnected) setTimeout(poll, dashboard ? fullRefreshMs : liveRefreshMs);
 }

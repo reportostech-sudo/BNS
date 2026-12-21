@@ -117,7 +117,7 @@ let procurementData = {
 };
 import { securityView, bindSecurity } from './security-ui.js?v=head-office1';
 import { mountSiteAdvances } from './site-advances-ui.js?v=site-advance-search1';
-import { mountVehicleMonitoring } from './vehicle-monitoring-ui.js?v=office-equipment1';
+import { mountVehicleMonitoring } from './vehicle-monitoring-ui.js?v=live-gps1';
 let securityData = { sessions: [], events: [], policy: { idle_minutes: 30, absolute_hours: 8 } };
 import {
   commerceView,

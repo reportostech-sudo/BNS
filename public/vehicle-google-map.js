@@ -187,9 +187,9 @@ export function chooseVehicleMap(key, createGoogle, createFallback) {
       .catch(fallback);
   }
   return {
-    setPoints(points, reset = false) {
+    setPoints(points, reset = false, keepView = false) {
       latest = { points };
-      if (map) map.setPoints(points, reset);
+      if (map) map.setPoints(points, reset, keepView);
       else if (!requested) {
         requested = true;
         load();
