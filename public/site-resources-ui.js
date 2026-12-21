@@ -1,3 +1,4 @@
+import { addPartyLookup } from './party-picker.js';
 let equipmentRecordOpener = null;
 export function openEquipmentRecord(id) {
   return equipmentRecordOpener?.(id);
@@ -6,13 +7,19 @@ import {
   procurementView,
   bindProcurement,
   storeRequestsView,
-} from './procurement-ui.js?v=uiutils1';
+} from './procurement-ui.js?v=procurement-nav1';
 import { loadMaterialTransfers } from './material-transfers-ui.js?v=transfercorrection1';
-import { loadMaterialUse } from './material-use-ui.js?v=transfercorrection1';
-import { maintenanceHistory, bindMaintenance } from './maintenance-ui.js?v=fielddrafts1';
+import { loadMaterialUse, selectMaterialUseProject } from './material-use-ui.js?v=materialreviews1';
+import {
+  purposeOptions,
+  equipmentBillingPanel,
+  bindEquipmentBillingPanel,
+} from './equipment-work-ui.js?v=office-equipment1';
+import { maintenanceHistory, bindMaintenance } from './maintenance-ui.js?v=maintenance-history1';
 import {
   escapeHtml as e,
   formatNpr,
+  formatQuantity,
   kathmanduToday,
   shortDate as d,
   statusBadge,
@@ -46,9 +53,12 @@ export const equipmentRequestsPanel = ({ records, projects, can, approvalOnly = 
 };
 
 let materialTab = 'stock';
-export function selectMaterialSection(section) {
+export function selectMaterialSection(section, projectId) {
   materialTab = section;
+  if (section === 'use' && projectId) selectMaterialUseProject(projectId);
 }
+const equipmentLocationName = (projects, id, fallback = '') =>
+  id === null ? 'Head Office' : projects.find((project) => project.id === id)?.name || fallback;
 export function siteResourcesView({ page, records, projects, can, user, procurement = {} }) {
   const materials = records.materials || [],
     transactions = records.material_transactions || [],
@@ -73,7 +83,7 @@ export function siteResourcesView({ page, records, projects, can, user, procurem
       );
     const stockRows = materials.map(
       (m) =>
-        `<tr><td><strong>${e(m.name)}</strong><small>${e(m.category)}${m.specification ? ' · ' + e(m.specification) : ''}</small></td><td>${e(projects.find((p) => p.id === m.project_id)?.name)}</td><td>${e(m.store_location)}</td><td><strong>${e(m.stock)} ${e(m.unit)}</strong><small>Opening ${e(m.opening_stock)} · Minimum ${e(m.minimum)}</small></td><td>${pill(Number(m.stock) < Number(m.minimum) ? 'Low stock' : 'Available')}</td><td>${can('create:materials') ? `<button class="linkbutton" data-stock-move="${m.id}">Record movement</button>` : ''}</td></tr>`,
+        `<tr data-record-id="${e(m.id)}"><td><strong>${e(m.name)}</strong><small>${e(m.category)}${m.specification ? ' · ' + e(m.specification) : ''}</small></td><td>${e(projects.find((p) => p.id === m.project_id)?.name)}</td><td>${e(m.store_location)}</td><td><strong>${formatQuantity(m.stock)} ${e(m.unit)}</strong><small>Opening ${formatQuantity(m.opening_stock)} · Minimum ${formatQuantity(m.minimum)}</small></td><td>${pill(Number(m.stock) < Number(m.minimum) ? 'Low stock' : 'Available')}</td><td>${can('create:materials') ? `<button class="linkbutton" data-stock-move="${m.id}">Record movement</button>` : ''}</td></tr>`,
     );
     const txRows = [...transactions]
       .sort(
@@ -83,9 +93,9 @@ export function siteResourcesView({ page, records, projects, can, user, procurem
       )
       .map((t) => {
         const m = materials.find((x) => x.id === t.material_id);
-        return `<tr><td>${d(t.transaction_date)}<small>${e(t.reference)}</small></td><td><strong>${e(m?.name)}</strong><small>${e(projects.find((p) => p.id === t.project_id)?.name)}</small></td><td>${pill(t.type)}</td><td>${e(t.quantity)} ${e(m?.unit)}</td>${cost ? `<td>${cash(t.unit_rate)}<small>${cash(Number(t.quantity) * Number(t.unit_rate))} total</small></td>` : ''}<td>${e(t.party || t.destination || '—')}<small>${e(t.remarks || '')}</small></td><td>${e(t.created_by_name)}<small>${new Date(t.created_at).toLocaleString('en-GB')}</small></td></tr>`;
+        return `<tr><td>${d(t.transaction_date)}<small>${e(t.reference)}</small></td><td><strong>${e(m?.name)}</strong><small>${e(projects.find((p) => p.id === t.project_id)?.name)}</small></td><td>${pill(t.type)}</td><td>${formatQuantity(t.quantity)} ${e(m?.unit)}</td>${cost ? `<td>${cash(t.unit_rate)}<small>${cash(Number(t.quantity) * Number(t.unit_rate))} total</small></td>` : ''}<td>${e(t.party || t.destination || '—')}<small>${e(t.remarks || '')}</small></td><td>${e(t.created_by_name)}<small>${new Date(t.created_at).toLocaleString('en-GB')}</small></td></tr>`;
       });
-    const stockView = `<div class="page-heading"><div><h1>Site material stock</h1><p class="sub">Receive, issue, return and transfer steel, cement and every site material with a permanent reference.</p></div><div class="actions">${['create:materials', 'record:material_use', 'manage:material_use'].some((p) => can(p)) ? '<button class="btn secondary" id="open-site-use">Site use & returns</button>' : ''}${can('create:materials') ? '<button class="btn secondary" id="open-transfers">Project transfers</button><button class="btn secondary" id="new-stock-movement">Record movement</button><button class="btn" id="new-material">+ Add stock item</button>' : ''}</div></div><div class="resource-stats"><article><span>Stock items</span><b>${materials.length}</b><small>Across ${new Set(materials.map((m) => m.project_id)).size} sites</small></article><article class="${low.length ? 'alert' : ''}"><span>Below minimum</span><b>${low.length}</b><small>Needs purchasing or transfer</small></article><article><span>Movements</span><b>${transactions.length}</b><small>Receipts, issues and adjustments</small></article>${cost ? `<article><span>Estimated stock value</span><b>${cash(value)}</b><small>Using latest recorded rates</small></article>` : ''}</div><div class="resource-grid"><section class="card"><div class="card-head"><div><h2>Current site balances</h2><p>Calculated from opening stock and every recorded movement</p></div></div>${table(['Material', 'Project', 'Store / yard', 'Balance', 'Health', ''], stockRows, 'No stock items are registered.')}</section><section class="card"><div class="card-head"><div><h2>Stock movement ledger</h2><p>Who recorded each movement, when and against which reference</p></div></div>${table(['Date / reference', 'Material / project', 'Movement', 'Quantity', ...(cost ? ['Rate / value'] : []), 'Party / destination', 'Recorded by'], txRows, 'No stock movements have been recorded.')}</section></div>${['create:materials', 'record:material_use', 'manage:material_use'].some((p) => can(p)) ? '<section id="material-use-host" tabindex="-1" aria-live="polite">Loading site use…</section>' : ''}${can('create:materials') ? '<section id="material-transfers-host" aria-live="polite">Loading transfers…</section>' : ''}`;
+    const stockView = `<div class="page-heading"><div><h1>Site material stock</h1><p class="sub">Track receipts, issues, physical returns and transfers by their stock reference.</p></div><div class="actions">${['create:materials', 'record:material_use', 'manage:material_use'].some((p) => can(p)) ? '<button class="btn secondary" id="open-site-use">Site use & returns</button>' : ''}${can('create:materials') ? '<button class="btn secondary" id="open-transfers">Project transfers</button><button class="btn secondary" id="new-stock-movement">Record movement</button><button class="btn" id="new-material">+ Add stock item</button>' : ''}</div></div><div class="resource-stats"><article><span>Stock items</span><b>${materials.length}</b><small>Across ${new Set(materials.map((m) => m.project_id)).size} sites</small></article><article class="${low.length ? 'alert' : ''}"><span>Below minimum</span><b>${low.length}</b><small>Needs purchasing or transfer</small></article><article><span>Movements</span><b>${transactions.length}</b><small>Receipts, issues and adjustments</small></article>${cost ? `<article><span>Estimated stock value</span><b>${cash(value)}</b><small>Using latest recorded rates</small></article>` : ''}</div><div class="resource-grid"><section class="card"><div class="card-head"><div><h2>Current site balances</h2><p>Calculated from opening stock and every recorded movement</p></div></div>${table(['Material', 'Project', 'Store / yard', 'Balance', 'Health', ''], stockRows, 'No stock items are registered.')}</section><section class="card"><div class="card-head"><div><h2>Stock movement ledger</h2><p>Who recorded each movement, when and against which reference</p></div></div>${table(['Date / reference', 'Material / project', 'Movement', 'Quantity', ...(cost ? ['Rate / value'] : []), 'Party / destination', 'Recorded by'], txRows, 'No stock movements have been recorded.')}</section></div>${['create:materials', 'record:material_use', 'manage:material_use'].some((p) => can(p)) ? '<section id="material-use-host" tabindex="-1" aria-live="polite">Loading site use…</section>' : ''}${can('create:materials') ? '<section id="material-transfers-host" aria-live="polite">Loading transfers…</section>' : ''}`;
     const countRows = [...stockCounts]
       .sort((a, b) => String(b.submitted_at).localeCompare(String(a.submitted_at)))
       .map((row) => {
@@ -93,9 +103,33 @@ export function siteResourcesView({ page, records, projects, can, user, procurem
           review = row.can_review
             ? `<div class="stock-count-actions"><button class="linkbutton" data-stock-count-review="${row.id}:Approved">Approve</button><button class="linkbutton danger" data-stock-count-review="${row.id}:Rejected">Reject</button></div>`
             : '';
-        return `<tr><td data-label="Count / date"><strong>${e(row.count_no)}</strong><small>${d(row.counted_date)}</small></td><td data-label="Material / project"><strong>${e(material?.name || 'Material')}</strong><small>${e(projects.find((p) => p.id === row.project_id)?.name || '')}</small></td><td data-label="Ledger quantity">${e(row.system_quantity)} ${e(material?.unit || '')}</td><td data-label="Physical quantity"><strong>${e(row.counted_quantity)} ${e(material?.unit || '')}</strong><small>Variance ${Number(row.variance_quantity) > 0 ? '+' : ''}${e(row.variance_quantity)}</small></td><td data-label="Status">${pill(row.status)}${review}</td><td data-label="Audit"><strong>${e(row.submitted_by_name)}</strong><small>${e(row.note || 'No variance note')}</small>${row.reviewed_by_name ? `<small>${e(row.status)} by ${e(row.reviewed_by_name)}</small>` : ''}${row.decision_note ? `<small>${e(row.decision_note)}</small>` : ''}</td></tr>`;
+        return `<tr data-record-id="${e(row.id)}"><td data-label="Count / date"><strong>${e(row.count_no)}</strong><small>${d(row.counted_date)}</small></td><td data-label="Material / project"><strong>${e(material?.name || 'Material')}</strong><small>${e(projects.find((p) => p.id === row.project_id)?.name || '')}</small></td><td data-label="Ledger quantity">${formatQuantity(row.system_quantity)} ${e(material?.unit || '')}</td><td data-label="Physical quantity"><strong>${formatQuantity(row.counted_quantity)} ${e(material?.unit || '')}</strong><small>Variance ${Number(row.variance_quantity) > 0 ? '+' : ''}${formatQuantity(row.variance_quantity)}</small></td><td data-label="Status">${pill(row.status)}${review}</td><td data-label="Audit"><strong>${e(row.submitted_by_name)}</strong><small>${e(row.note || 'No variance note')}</small>${row.reviewed_by_name ? `<small>${e(row.status)} by ${e(row.reviewed_by_name)}</small>` : ''}${row.decision_note ? `<small>${e(row.decision_note)}</small>` : ''}</td></tr>`;
       });
     const countsView = `<section class="card stock-count-panel"><div class="card-head"><div><h2>Physical stock counts</h2><p>Count against the frozen ledger balance; a different authorized user must approve any reconciliation.</p></div>${can('record:stock_counts') ? '<button class="btn" id="new-stock-count">+ Record count</button>' : ''}</div>${table(['Count / date', 'Material / project', 'Ledger quantity', 'Physical quantity', 'Status', 'Audit trail'], countRows, 'No physical stock counts have been recorded.', 'stock-count-table')}</section>`;
+    const fuelRows = materials
+      .filter((m) => m.is_fuel_stock)
+      .sort(
+        (a, b) =>
+          equipmentLocationName(projects, a.project_id).localeCompare(
+            equipmentLocationName(projects, b.project_id),
+          ) || a.store_location.localeCompare(b.store_location),
+      )
+      .map(
+        (m) =>
+          `<tr data-record-id="${e(m.id)}"><td>${e(equipmentLocationName(projects, m.project_id))}</td><td><strong>${e(m.store_location)}</strong><small>${e(m.name)}${m.specification ? ' · ' + e(m.specification) : ''}</small></td><td><strong>${formatQuantity(m.stock)} L</strong></td><td>${formatQuantity(m.minimum)} L ${Number(m.stock) < Number(m.minimum) ? pill('Low stock') : ''}</td><td>${can('create:materials') ? `<button class="linkbutton" data-fuel-receipt="${e(m.id)}">Receive fuel</button>` : ''}</td></tr>`,
+      );
+    const refillRows = fuelRequests
+      .filter((r) => r.can_fulfil && projects.some((project) => project.id === r.project_id))
+      .map((r) => {
+        const machine = equipment.find((m) => m.id === r.equipment_id);
+        const action = r.fuel_stock_options?.length
+          ? `<button class="linkbutton" data-drum-refill="${e(r.id)}">Record drum refill</button>`
+          : machine?.project_id === r.project_id
+            ? `<button class="linkbutton" data-add-site-drum="${e(r.project_id)}">Add drum at this site</button>`
+            : 'Equipment has moved site';
+        return `<tr data-record-id="${e(r.id)}"><td><strong>${e(machine?.name || 'Equipment')}</strong><small>${e(machine?.registration)}</small></td><td>${e(equipmentLocationName(projects, r.project_id))}</td><td>${formatQuantity(r.approved_quantity)} L</td><td>${e(r.purpose)}<small>${e(r.requested_by_name)}</small></td><td>${action}</td></tr>`;
+      });
+    const refillView = `<section class="card"><div class="card-head"><div><h2>Site fuel stock</h2><p>Available litres and reorder levels by project and drum.</p></div><button class="btn" id="new-fuel-drum">+ Add fuel drum</button></div>${table(['Project', 'Drum / fuel', 'Available', 'Minimum', 'Action'], fuelRows, 'No fuel drums are registered.')}</section><section class="card"><div class="card-head"><div><h2>Approved equipment refills</h2><p>Record fuel issued from a drum at the same site.</p></div></div>${table(['Equipment', 'Project', 'Approved litres', 'Request', 'Action'], refillRows, 'No approved requests are awaiting refill.')}</section>`;
     const tabs = [
       ['stock', 'Site & office stock'],
       ...(procurement.can_request_store ||
@@ -119,6 +153,7 @@ export function siteResourcesView({ page, records, projects, can, user, procurem
       ...(['create:materials', 'record:material_use', 'manage:material_use'].some(can)
         ? [['use', 'Issues & site use']]
         : []),
+      ...(can('create:materials') ? [['fuel', 'Equipment refills']] : []),
       ['ledger', 'Stock ledger'],
       ...(['record:stock_counts', 'approve:stock_counts'].some(can)
         ? [
@@ -147,8 +182,10 @@ export function siteResourcesView({ page, records, projects, can, user, procurem
               ? countsView
               : materialTab === 'transfers'
                 ? '<section id="material-transfers-host">Loading transfers…</section>'
-                : stockView;
-    return `<div class="materials-workspace" data-material-section="${materialTab}"><div class="page-heading"><div><h1>Materials & site store</h1><p class="sub">Site demand, purchasing, delivery and accountable use.</p></div></div><details class="material-process"><summary>How material moves through your company</summary><ol><li><b>1 · Request</b><span>Supervisor, manager or storekeeper specifies quantity, purpose and required date.</span></li><li><b>2 · Approve & purchase</b><span>Authorized head office / accounts reviews, selects a supplier and issues a purchase order.</span></li><li><b>3 · Receive & verify</b><span>Site storekeeper checks delivery, records a GRN and accepts or rejects quantities. Accepted goods add store stock.</span></li><li><b>4 · Issue & account</b><span>Manager or supervisor requests store stock for work. Storekeeper issues against that request to a named team. Record consumption, waste and physical returns against the issue.</span></li></ol><p>Assign approval and purchase-order permissions to the designated office team in Staff & teams. Supplier invoices and payment are managed in Accounts.</p></details><div class="resource-stats"><article role="button" tabindex="0" class="material-stat-link" data-material-details="stock" aria-label="View stock items details"><span>Stock items</span><b>${materials.length}</b><small>Across assigned sites</small><span class="material-stat-hint" aria-hidden="true">View details →</span></article><article role="button" tabindex="0" class="material-stat-link" data-material-details="low" aria-label="View below minimum details"><span>Below minimum</span><b>${low.length}</b><small>Purchase or transfer needed</small><span class="material-stat-hint" aria-hidden="true">View details →</span></article><article role="button" tabindex="0" class="material-stat-link" data-material-details="review" aria-label="View awaiting review details"><span>Awaiting review</span><b>${(procurement.requests || []).filter((r) => r.status === 'Pending').length}</b><small>Material requests</small><span class="material-stat-hint" aria-hidden="true">View details →</span></article><article role="button" tabindex="0" class="material-stat-link" data-material-details="delivery" aria-label="View awaiting delivery details"><span>Awaiting delivery</span><b>${(procurement.purchase_orders || []).filter((o) => o.status === 'Issued').length}</b><small>Open purchase orders</small><span class="material-stat-hint" aria-hidden="true">View details →</span></article></div><label class="mobile-section-picker">Material section<select id="material-section-picker">${tabs.map(([key, label]) => `<option value="${key}" ${key === materialTab ? 'selected' : ''}>${label}</option>`).join('')}</select></label><nav class="material-tabs" aria-label="Material workflow">${tabs.map(([key, label]) => `<button type="button" data-material-tab="${key}" aria-pressed="${key === materialTab}">${label}</button>`).join('')}</nav><div id="material-panel">${panel}</div></div>`;
+                : materialTab === 'fuel'
+                  ? refillView
+                  : stockView;
+    return `<div class="materials-workspace" data-material-section="${materialTab}"><div class="page-heading"><div><h1>Materials & site store</h1><p class="sub">Site demand, purchasing, delivery and accountable use.</p></div></div><div class="resource-stats"><article role="button" tabindex="0" class="material-stat-link" data-material-details="stock" aria-label="View stock items details"><span>Stock items</span><b>${materials.length}</b><small>Across assigned sites</small><span class="material-stat-hint" aria-hidden="true">View details →</span></article><article role="button" tabindex="0" class="material-stat-link" data-material-details="low" aria-label="View below minimum details"><span>Below minimum</span><b>${low.length}</b><small>Purchase or transfer needed</small><span class="material-stat-hint" aria-hidden="true">View details →</span></article><article role="button" tabindex="0" class="material-stat-link" data-material-details="review" aria-label="View awaiting review details"><span>Awaiting review</span><b>${(procurement.requests || []).filter((r) => r.status === 'Pending').length}</b><small>Material requests</small><span class="material-stat-hint" aria-hidden="true">View details →</span></article><article role="button" tabindex="0" class="material-stat-link" data-material-details="delivery" aria-label="View awaiting delivery details"><span>Awaiting delivery</span><b>${(procurement.purchase_orders || []).filter((o) => o.status === 'Issued').length}</b><small>Open purchase orders</small><span class="material-stat-hint" aria-hidden="true">View details →</span></article></div><label class="mobile-section-picker">Material section<select id="material-section-picker">${tabs.map(([key, label]) => `<option value="${key}" ${key === materialTab ? 'selected' : ''}>${label}</option>`).join('')}</select></label><nav class="material-tabs" aria-label="Material workflow">${tabs.map(([key, label]) => `<button type="button" data-material-tab="${key}" aria-pressed="${key === materialTab}">${label}</button>`).join('')}</nav><div id="material-panel">${panel}</div></div>`;
   }
   const approvedLogs = logs.filter((l) => (l.approval_status || 'Approved') === 'Approved'),
     inhouse = equipment.filter((x) => x.ownership === 'In-house').length,
@@ -165,7 +202,7 @@ export function siteResourcesView({ page, records, projects, can, user, procurem
     totalIncome = approvedLogs.reduce((n, l) => n + Number(l.rental_income || 0), 0);
   const eqRows = equipment.map((x) => {
     const assigned = (records.operators || []).find((o) => o.id === x.assigned_user_id);
-    return `<tr><td><button class="resource-detail-link" data-equipment-detail="${x.id}"><strong>${e(x.name)}</strong></button><small>${e(x.category)}${x.make_model ? ' · ' + e(x.make_model) : ''}</small></td><td>${e(projects.find((p) => p.id === x.project_id)?.name)}</td><td>${pill(x.ownership)}<small>${e(x.usage_mode || (x.ownership === 'Rented' ? 'Hired in' : 'Company project'))} · ${e(x.registration)}</small></td><td>${e(x.owner_supplier || 'Company owned')}${x.ownership === 'Rented' && cost ? `<small>${cash(x.rental_rate)} / ${e(x.rental_basis)}</small>` : ''}</td><td>${e(assigned?.name || x.operator_name || 'Unassigned')}<small>${assigned ? e(assigned.role.replaceAll('_', ' ')) : ''}</small></td><td>${pill(x.status)}<small>${e(x.hours)} ${e(x.meter_unit)}</small></td><td class="equipment-actions-cell">${can('create:equipment') || can('submit:equipment_logs') ? `<button class="linkbutton equipment-log-action" data-machine-log="${x.id}">Add daily log</button>` : ''}</td></tr>`;
+    return `<tr><td><button class="resource-detail-link" data-equipment-detail="${x.id}"><strong>${e(x.name)}</strong></button><small>${e(x.category)}${x.make_model ? ' · ' + e(x.make_model) : ''}</small></td><td>${e(equipmentLocationName(projects, x.project_id))}</td><td>${pill(x.ownership)}<small>${e(x.project_id === null && x.usage_mode === 'Company project' ? 'Office operations' : x.usage_mode || (x.ownership === 'Rented' ? 'Hired in' : 'Company project'))} · ${e(x.registration)}</small></td><td>${e(x.owner_supplier || 'Company owned')}${x.ownership === 'Rented' && cost ? `<small>${cash(x.rental_rate)} / ${e(x.rental_basis)}</small>` : ''}</td><td>${e(assigned?.name || x.operator_name || 'Unassigned')}<small>${assigned ? e(assigned.role.replaceAll('_', ' ')) : ''}</small></td><td>${pill(x.status)}<small>${e(x.hours)} ${e(x.meter_unit)}</small></td><td class="equipment-actions-cell">${can('create:equipment') || can('submit:equipment_logs') ? `<button class="linkbutton equipment-log-action" data-machine-log="${x.id}">Add daily log</button>` : ''}</td></tr>`;
   });
   const logRows = [...logs]
     .sort(
@@ -181,9 +218,9 @@ export function siteResourcesView({ page, records, projects, can, user, procurem
           l.created_by !== user?.id
             ? `<div class="log-review"><button class="linkbutton" data-log-review="${l.id}:Approved">Approve</button><button class="linkbutton danger" data-log-review="${l.id}:Rejected">Reject</button></div>`
             : '';
-      return `<tr><td>${d(l.log_date)}<small>${e(l.reference)}</small></td><td><strong>${e(x?.name || l.equipment_name)}</strong><small>${e(projects.find((p) => p.id === l.project_id)?.name)}</small></td><td>${pill(l.status)}<small>${pill(l.approval_status || 'Approved')}</small>${review}</td><td>${e(l.opening_meter)} → ${e(l.closing_meter)} ${e(x?.meter_unit)}<small>${Number(l.closing_meter) - Number(l.opening_meter)} used</small></td><td>${e(l.fuel_quantity)} L<small>${e(l.operator_name || 'No operator')}</small></td>${cost ? `<td>${cash(Number(l.fuel_cost) + Number(l.rental_charge) + Number(l.maintenance_cost))}<small>Income ${cash(l.rental_income)} · Fuel ${cash(l.fuel_cost)} · Hire ${cash(l.rental_charge)} · Repair ${cash(l.maintenance_cost)}</small></td>` : ''}<td>${e(l.work_description || '—')}<small>Stage: ${e(l.stage_title || 'Not tagged')}</small><small>Submitted by ${e(l.created_by_name)}</small>${l.reviewed_by_name ? `<small>${e(l.approval_status)} by ${e(l.reviewed_by_name)}</small>` : ''}${l.rejection_reason ? `<small>${e(l.rejection_reason)}</small>` : ''}</td></tr>`;
+      return `<tr><td>${d(l.log_date)}<small>${e(l.reference)}</small></td><td><strong>${e(x?.name || l.equipment_name)}</strong><small>${e(equipmentLocationName(projects, l.project_id))}</small></td><td>${pill(l.status)}<small>${pill(l.approval_status || 'Approved')}</small>${review}</td><td>${e(l.opening_meter)} → ${e(l.closing_meter)} ${e(x?.meter_unit)}<small>${Number(l.closing_meter) - Number(l.opening_meter)} used</small></td><td>${formatQuantity(l.fuel_quantity)} L<small>${e(l.operator_name || 'No operator')}</small></td>${cost ? `<td>${cash(Number(l.fuel_cost) + Number(l.rental_charge) + Number(l.maintenance_cost))}<small>Income ${cash(l.rental_income)} · Fuel ${cash(l.fuel_cost)} · Hire ${cash(l.rental_charge)} · Repair ${cash(l.maintenance_cost)}</small></td>` : ''}<td>${e(l.work_description || '—')}<small>Stage: ${e(l.stage_title || 'Not tagged')}</small><small>Submitted by ${e(l.created_by_name)}</small>${l.reviewed_by_name ? `<small>${e(l.approval_status)} by ${e(l.reviewed_by_name)}</small>` : ''}${l.rejection_reason ? `<small>${e(l.rejection_reason)}</small>` : ''}</td></tr>`;
     });
-  return `<div class="page-heading"><div><h1>Equipment & machines</h1><p class="sub">Track company-owned and rented machines, working hours, fuel, breakdowns, maintenance and hire charges.</p></div><div class="actions">${can('create:equipment') || can('submit:equipment_logs') ? '<button class="btn secondary" id="new-machine-log">Add daily log</button>' : ''}${can('create:equipment') ? '<button class="btn" id="new-equipment">+ Register machine</button>' : ''}</div></div><div class="resource-stats"><article><span>In-house machines</span><b>${inhouse}</b><small>Company assets</small></article><article><span>Rented machines</span><b>${rented}</b><small>Supplier-owned at site</small></article><article><span>Working now</span><b>${working}</b><small>${equipment.length - working} idle, maintenance or stopped</small></article>${cost ? `<article><span>Approved income / expense</span><b>${cash(totalIncome)} / ${cash(totalCost)}</b><small>Approved rental income versus fuel, hire and maintenance</small></article>` : ''}</div><div class="resource-grid"><section class="card"><div class="card-head"><div><h2>Machine register</h2><p>Ownership, deployment, assigned operator and latest approved meter</p></div></div>${table(['Machine', 'Project', 'Ownership / ID', 'Owner or supplier', 'Assigned driver / operator', 'Status / meter', 'Actions'], eqRows, 'No machines are assigned.', 'equipment-register-table')}</section><section class="card"><div class="card-head"><div><h2>Daily machine logs</h2><p>Submitted site records with supervisor or project manager approval</p></div></div>${table(['Date / log sheet', 'Machine / project', 'Work / approval', 'Meter usage', 'Fuel / operator', ...(cost ? ['Operating cost'] : []), 'Work details'], logRows, 'No daily equipment logs have been recorded.')}</section></div>`;
+  return `<div class="page-heading"><div><h1>Equipment & vehicles</h1><p class="sub">Track vehicles and machines, meter readings, fuel, maintenance and hire charges.</p></div><div class="actions">${can('create:equipment') || can('submit:equipment_logs') ? '<button class="btn secondary" id="new-machine-log">Add daily log</button>' : ''}${can('create:equipment') ? '<button class="btn" id="new-equipment">+ Register equipment</button>' : ''}${records.can_manage_office_equipment ? '<button type="button" class="btn secondary" id="new-office-vehicle">Register Head Office vehicle</button>' : ''}</div></div><div class="resource-stats"><article><span>In-house machines</span><b>${inhouse}</b><small>Company assets</small></article><article><span>Rented machines</span><b>${rented}</b><small>Supplier-owned at site</small></article><article><span>Working now</span><b>${working}</b><small>${equipment.length - working} idle, maintenance or stopped</small></article>${cost ? `<article><span>Approved income / expense</span><b>${cash(totalIncome)} / ${cash(totalCost)}</b><small>Approved rental income versus fuel, hire and maintenance</small></article>` : ''}</div><div class="resource-grid"><section class="card"><div class="card-head"><div><h2>Machine register</h2><p>Ownership, deployment, assigned operator and latest approved meter</p></div></div>${table(['Equipment', 'Location', 'Ownership / ID', 'Owner or supplier', 'Assigned driver / operator', 'Status / meter', 'Actions'], eqRows, 'No machines are assigned.', 'equipment-register-table')}</section><section class="card"><div class="card-head"><div><h2>Daily machine logs</h2><p>Submitted site records with supervisor or project manager approval</p></div></div>${table(['Date / log sheet', 'Equipment / location', 'Work / approval', 'Meter usage', 'Fuel / operator', ...(cost ? ['Operating cost'] : []), 'Work details'], logRows, 'No daily equipment logs have been recorded.')}</section></div>`;
 }
 
 export function bindSiteResources({
@@ -201,6 +238,7 @@ export function bindSiteResources({
   csrf,
   company,
   procurement = {},
+  openWorkBill,
 }) {
   if (page === 'Materials')
     document.querySelectorAll('[data-material-details]').forEach((card) => {
@@ -223,7 +261,7 @@ export function bindSiteResources({
           ];
           rows = selected.map(
             (m) =>
-              `<tr><td><strong>${e(m.name)}</strong><small>${e(m.category)} · ${e(m.specification || '')}</small></td><td>${e(name(m.project_id))}</td><td>${e(m.store_location || '—')}</td><td>${e(m.stock)} ${e(m.unit)}</td><td>${e(m.minimum)} ${e(m.unit)}</td><td>${pill(Number(m.stock) < Number(m.minimum) ? 'Low stock' : 'Available')}</td></tr>`,
+              `<tr><td><strong>${e(m.name)}</strong><small>${e(m.category)} · ${e(m.specification || '')}</small></td><td>${e(name(m.project_id))}</td><td>${e(m.store_location || '—')}</td><td>${formatQuantity(m.stock)} ${e(m.unit)}</td><td>${formatQuantity(m.minimum)} ${e(m.unit)}</td><td>${pill(Number(m.stock) < Number(m.minimum) ? 'Low stock' : 'Available')}</td></tr>`,
           );
         } else if (kind === 'review') {
           const selected = (procurement.requests || []).filter((r) =>
@@ -240,7 +278,7 @@ export function bindSiteResources({
           ];
           rows = selected.map(
             (r) =>
-              `<tr><td>${e(r.request_no)}<small>${d(r.request_date)}</small></td><td>${e(name(r.project_id))}</td><td>${e(r.item_description)}<small>${e(r.specification || '')}</small></td><td>${e(r.quantity)} ${e(r.unit)}</td><td>${d(r.required_date)}</td><td>${e(r.submitted_by_name)}</td></tr>`,
+              `<tr><td>${e(r.request_no)}<small>${d(r.request_date)}</small></td><td>${e(name(r.project_id))}</td><td>${e(r.item_description)}<small>${e(r.specification || '')}</small></td><td>${formatQuantity(r.quantity)} ${e(r.unit)}</td><td>${d(r.required_date)}</td><td>${e(r.submitted_by_name)}</td></tr>`,
           );
         } else {
           const selected = (procurement.purchase_orders || []).filter((o) => o.status === 'Issued');
@@ -258,7 +296,7 @@ export function bindSiteResources({
               accepted = (procurement.goods_receipts || [])
                 .filter((g) => g.purchase_order_id === o.id)
                 .reduce((n, g) => n + Number(g.accepted_quantity), 0);
-            return `<tr><td>${e(o.po_no)}</td><td>${e(name(o.project_id))}</td><td>${e(o.supplier_name)}<small>${e(r?.item_description || '')}</small></td><td>${e(o.quantity)} ${e(r?.unit || '')}</td><td>${e(accepted)} accepted<small>${e(Math.max(0, Number(o.quantity) - accepted))} remaining</small></td><td>${d(o.delivery_date)}</td></tr>`;
+            return `<tr><td>${e(o.po_no)}</td><td>${e(name(o.project_id))}</td><td>${e(o.supplier_name)}<small>${e(r?.item_description || '')}</small></td><td>${formatQuantity(o.quantity)} ${e(r?.unit || '')}</td><td>${e(accepted)} accepted<small>${e(Math.max(0, Number(o.quantity) - accepted))} remaining</small></td><td>${d(o.delivery_date)}</td></tr>`;
           });
         }
         modal(
@@ -324,6 +362,7 @@ export function bindSiteResources({
         projects,
         materials: records.materials || [],
         user,
+        can,
         branding: { company_name: company },
         api,
         modal,
@@ -344,8 +383,9 @@ export function bindSiteResources({
     host?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     host?.focus({ preventScroll: true });
   });
+  let pageReady;
   if (page === 'Materials' && materialTab === 'transfers' && can('create:materials'))
-    loadMaterialTransfers({
+    pageReady = loadMaterialTransfers({
       root: document.querySelector('#material-transfers-host'),
       projects,
       api,
@@ -359,7 +399,7 @@ export function bindSiteResources({
     });
 
   if (page === 'Materials' && materialTab === 'use')
-    loadMaterialUse({
+    pageReady = loadMaterialUse({
       root: document.querySelector('#material-use-host'),
       projects,
       api,
@@ -392,6 +432,7 @@ export function bindSiteResources({
       try {
         const saved = await api(path, method, Object.fromEntries(new FormData(form)));
         close();
+        if (saved.offline_queued) return;
         await refresh();
         toast(saved.replayed ? 'Machine log already saved; existing record recovered' : message);
       } catch (err) {
@@ -475,8 +516,19 @@ export function bindSiteResources({
         const projectId = projectSelect?.value;
         selectEl.innerHTML =
           '<option value="">Unassigned</option>' +
-          [...(records.operators || [])]
-            .filter((o) => !o.project_id || !projectId || o.project_id === projectId)
+          [
+            ...new Map(
+              (records.operators || [])
+                .filter(
+                  (o) =>
+                    projectId === 'head-office' ||
+                    !o.project_id ||
+                    !projectId ||
+                    o.project_id === projectId,
+                )
+                .map((o) => [o.id, o]),
+            ).values(),
+          ]
             .sort((a, b) => a.name.localeCompare(b.name))
             .map(
               (o) =>
@@ -492,19 +544,19 @@ export function bindSiteResources({
     projectSelect?.addEventListener('change', draw);
     draw();
   };
-  const materialForm = () => {
+  const materialForm = ({ fuel = false, projectId = '' } = {}) => {
     modal(
-      `<form id="resource-form"><div class="modal-header"><div><h2>Add site stock item</h2><p>Set the opening balance and reorder level for one store or yard.</p></div><button type="button" data-close>×</button></div><div class="form-grid"><label class="field">Project<select name="project_id" required><option value="">Select project</option>${projectOptions(projects)}</select></label>${field('Material name', 'name', '', '', 'required maxlength="200"')}${select('Category', 'category', ['Steel', 'Cement', 'Aggregate', 'Sand', 'Bricks / blocks', 'Timber', 'Plumbing', 'Electrical', 'Finishing', 'Fuel', 'Safety', 'Other'], 'required')}${field('Grade / specification', 'specification', '', '', 'maxlength="300"')}${field('Unit', 'unit', '', '', 'required placeholder="kg, bag, m³, piece"')}${field('Office / site store / yard location', 'store_location', '', '', 'required')}${field('Opening stock', 'opening_stock', 'number', '0', 'required min="0" step="0.001"')}${field('Minimum stock alert', 'minimum', 'number', '0', 'required min="0" step="0.001"')}</div><p class="form-error"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn">Add stock item</button></div></form>`,
+      `<form id="resource-form"><div class="modal-header"><div><h2>${fuel ? 'Add site fuel drum' : 'Add site stock item'}</h2><p>${fuel ? 'Enter the litres already in this drum at the selected project.' : 'Set the opening balance and reorder level for one store or yard.'}</p></div><button type="button" data-close>×</button></div><div class="form-grid"><label class="field">Project<select name="project_id" required><option value="">Select project</option>${projectOptions(projects, projectId)}</select></label>${field(fuel ? 'Fuel name' : 'Material name', 'name', 'text', '', 'required maxlength="200"' + (fuel ? ' placeholder="e.g. Diesel"' : ''))}${fuel ? '<input type="hidden" name="category" value="Fuel"><input type="hidden" name="unit" value="L">' : select('Category', 'category', ['Steel', 'Cement', 'Aggregate', 'Sand', 'Bricks / blocks', 'Timber', 'Plumbing', 'Electrical', 'Finishing', 'Fuel', 'Safety', 'Other'], 'required')}${field('Grade / specification', 'specification', '', '', 'maxlength="300"')}${fuel ? '' : field('Unit', 'unit', '', '', 'required placeholder="kg, bag, m³, piece, L for fuel"')}${field(fuel ? 'Drum or storage location' : 'Office / site store / yard location', 'store_location', 'text', '', fuel ? 'required placeholder="e.g. Drum 1"' : 'required')}${field(fuel ? 'Opening litres' : 'Opening stock', 'opening_stock', 'number', '0', 'required min="0" step="0.001"')}${field(fuel ? 'Minimum litres' : 'Minimum stock alert', 'minimum', 'number', '0', 'required min="0" step="0.001"')}</div><p class="form-error"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn">${fuel ? 'Add fuel drum' : 'Add stock item'}</button></div></form>`,
     );
     submit(
       document.querySelector('#resource-form'),
       'site-resources/materials',
-      'Stock item added',
+      fuel ? 'Fuel drum added to site stock' : 'Stock item added',
     );
   };
   const stockCountForm = () => {
     modal(
-      `<form id="resource-form"><div class="modal-header"><div><h2>Record physical stock count</h2><p>The ledger balance is captured when you submit. Stop movements while counting this item.</p></div><button type="button" data-close aria-label="Close">×</button></div><div class="form-grid"><label class="field wide">Material<select name="material_id" required><option value="">Select material</option>${(records.materials || []).map((m) => `<option value="${m.id}">${e(m.name)} · ${e(m.stock)} ${e(m.unit)} · ${e(projects.find((p) => p.id === m.project_id)?.name || '')}</option>`).join('')}</select><small>Current ledger quantity is shown for comparison.</small></label>${field('Count reference', 'count_no', '', '', 'required maxlength="100" placeholder="e.g. PC-2026-001"')}${field('Count date', 'counted_date', 'date', siteToday(), 'required')}${field('Physical quantity', 'counted_quantity', 'number', '', 'required min="0" step="0.001"')}<label class="field wide">Count notes / variance explanation<textarea name="note" rows="4" maxlength="1000" placeholder="Explain damage, shortage, surplus or counting method"></textarea><small>A note is required when physical and ledger quantities differ.</small></label></div><p class="accounts-note">Submission does not change stock. An independent authorized reviewer must approve it, and approval is blocked if another stock movement occurs first.</p><p class="form-error"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn">Submit count</button></div></form>`,
+      `<form id="resource-form"><div class="modal-header"><div><h2>Record physical stock count</h2><p>The ledger balance is captured when you submit. Stop movements while counting this item.</p></div><button type="button" data-close aria-label="Close">×</button></div><div class="form-grid"><label class="field wide">Material<select name="material_id" required><option value="">Select material</option>${(records.materials || []).map((m) => `<option value="${m.id}">${e(m.name)} · ${formatQuantity(m.stock)} ${e(m.unit)} · ${e(projects.find((p) => p.id === m.project_id)?.name || '')}</option>`).join('')}</select><small>Current ledger quantity is shown for comparison.</small></label>${field('Count reference', 'count_no', '', '', 'required maxlength="100" placeholder="e.g. PC-2026-001"')}${field('Count date', 'counted_date', 'date', siteToday(), 'required')}${field('Physical quantity', 'counted_quantity', 'number', '', 'required min="0" step="0.001"')}<label class="field wide">Count notes / variance explanation<textarea name="note" rows="4" maxlength="1000" placeholder="Explain damage, shortage, surplus or counting method"></textarea><small>A note is required when physical and ledger quantities differ.</small></label></div><p class="accounts-note">Submission does not change stock. An independent authorized reviewer must approve it, and approval is blocked if another stock movement occurs first.</p><p class="form-error"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn">Submit count</button></div></form>`,
     );
     submit(
       document.querySelector('#resource-form'),
@@ -515,7 +567,7 @@ export function bindSiteResources({
   const reviewStockCount = (row, status) => {
     const material = (records.materials || []).find((m) => m.id === row.material_id);
     modal(
-      `<form id="resource-form"><div class="modal-header"><div><h2>${status} stock count</h2><p>${e(row.count_no)} · ${e(material?.name || 'Material')}</p></div><button type="button" data-close aria-label="Close">×</button></div><div class="stock-count-summary"><span>Ledger <b>${e(row.system_quantity)} ${e(material?.unit || '')}</b></span><span>Physical <b>${e(row.counted_quantity)} ${e(material?.unit || '')}</b></span><span>Variance <b>${Number(row.variance_quantity) > 0 ? '+' : ''}${e(row.variance_quantity)} ${e(material?.unit || '')}</b></span></div><input type="hidden" name="status" value="${status}"><input type="hidden" name="version" value="${e(row.version)}"><label class="field">Decision note<textarea name="decision_note" rows="4" maxlength="1000" ${status === 'Rejected' ? 'required' : ''} placeholder="${status === 'Rejected' ? 'Rejection reason is required' : 'Record how the count was checked'}"></textarea></label><p class="accounts-note">${status === 'Approved' ? 'Approval posts one linked adjustment for the variance. It will fail safely if stock moved after the count.' : 'Rejection leaves the stock ledger unchanged.'}</p><p class="form-error"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn ${status === 'Rejected' ? 'danger' : ''}">${status}</button></div></form>`,
+      `<form id="resource-form"><div class="modal-header"><div><h2>${status} stock count</h2><p>${e(row.count_no)} · ${e(material?.name || 'Material')}</p></div><button type="button" data-close aria-label="Close">×</button></div><div class="stock-count-summary"><span>Ledger <b>${formatQuantity(row.system_quantity)} ${e(material?.unit || '')}</b></span><span>Physical <b>${formatQuantity(row.counted_quantity)} ${e(material?.unit || '')}</b></span><span>Variance <b>${Number(row.variance_quantity) > 0 ? '+' : ''}${formatQuantity(row.variance_quantity)} ${e(material?.unit || '')}</b></span></div><input type="hidden" name="status" value="${status}"><input type="hidden" name="version" value="${e(row.version)}"><label class="field">Decision note<textarea name="decision_note" rows="4" maxlength="1000" ${status === 'Rejected' ? 'required' : ''} placeholder="${status === 'Rejected' ? 'Rejection reason is required' : 'Record how the count was checked'}"></textarea></label><p class="accounts-note">${status === 'Approved' ? 'Approval posts one linked adjustment for the variance. It will fail safely if stock moved after the count.' : 'Rejection leaves the stock ledger unchanged.'}</p><p class="form-error"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn ${status === 'Rejected' ? 'danger' : ''}">${status}</button></div></form>`,
     );
     submit(
       document.querySelector('#resource-form'),
@@ -524,11 +576,15 @@ export function bindSiteResources({
       'PATCH',
     );
   };
-  const movementForm = (id) => {
+  const movementForm = (id, fuelReceipt = false) => {
     const available = records.materials.filter((m) => !id || m.id === id);
     modal(
-      `<form id="resource-form"><div class="modal-header"><div><h2>Record stock movement</h2><p>Use a unique challan, issue slip or adjustment reference.</p></div><button type="button" data-close>×</button></div><div class="form-grid"><label class="field">Material<select name="material_id" required><option value="">Select item</option>${available.map((m) => `<option value="${m.id}" ${m.id === id ? 'selected' : ''}>${e(m.name)} · ${e(m.stock)} ${e(m.unit)} · ${e(projects.find((p) => p.id === m.project_id)?.name)}</option>`).join('')}</select></label>${select('Movement type', 'type', ['Receipt', 'Adjustment +', 'Adjustment -'], 'required')}${field('Movement date', 'transaction_date', 'date', siteToday(), 'required')}${field('Quantity', 'quantity', 'number', '', 'required min="0.001" step="0.001"')}${field('Reference / slip no.', 'reference', '', '', 'required maxlength="100"')}${field('Supplier / responsible team', 'party', '', '', 'maxlength="200"')}<p class="accounts-note wide">Issues require the receiving team or responsible person. Record physical returns in Site use & returns against their original issue.</p>${field('Transfer source / destination', 'destination', '', '', 'maxlength="200"')}${records.can_view_cost ? field('Unit rate (NPR)', 'unit_rate', 'number', '0', 'min="0" step="0.01"') : ''}<label class="field wide">Remarks<textarea name="remarks" rows="3" maxlength="1000"></textarea></label></div><p class="form-error"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn">Save movement</button></div></form>`,
+      `<form id="resource-form"><div class="modal-header"><div><h2>${fuelReceipt ? 'Receive fuel into drum' : 'Record stock movement'}</h2><p>${fuelReceipt ? 'Use the delivery or receipt reference.' : 'Use a unique challan, issue slip or adjustment reference.'}</p></div><button type="button" data-close>×</button></div><div class="form-grid"><label class="field">Material<select name="material_id" required><option value="">Select item</option>${available.map((m) => `<option value="${m.id}" ${m.id === id ? 'selected' : ''}>${e(m.name)} · ${formatQuantity(m.stock)} ${e(m.unit)} · ${e(projects.find((p) => p.id === m.project_id)?.name)}</option>`).join('')}</select></label>${fuelReceipt ? '<input type="hidden" name="type" value="Receipt">' : select('Movement type', 'type', ['Receipt', 'Adjustment +', 'Adjustment -'], 'required')}${field('Movement date', 'transaction_date', 'date', siteToday(), 'required')}${field(fuelReceipt ? 'Litres received' : 'Quantity', 'quantity', 'number', '', 'required min="0.001" step="0.001"')}${field('Reference / slip no.', 'reference', '', '', 'required maxlength="100"')}${field('Supplier / responsible team', 'party', '', '', 'maxlength="200"')}${fuelReceipt ? '' : `<p class="accounts-note wide">Issues require the receiving team or responsible person. Record physical returns in Site use & returns against their original issue.</p>${field('Transfer source / destination', 'destination', '', '', 'maxlength="200"')}`}${records.can_view_cost ? field('Unit rate (NPR)', 'unit_rate', 'number', '0', 'min="0" step="0.01"') : ''}<label class="field wide">Remarks<textarea name="remarks" rows="3" maxlength="1000"></textarea></label></div><p class="form-error"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn">Save movement</button></div></form>`,
     );
+    addPartyLookup(document.querySelector('#resource-form').elements.party, {
+      api,
+      canAdd: can('view:commerce') && can('manage:parties'),
+    });
     if (materialTab === 'use') {
       const form = document.querySelector('#resource-form');
       form.elements.type.value = 'Issue';
@@ -537,7 +593,7 @@ export function bindSiteResources({
     submit(
       document.querySelector('#resource-form'),
       'site-resources/material-transactions',
-      'Stock movement recorded',
+      fuelReceipt ? 'Fuel received into site stock' : 'Stock movement recorded',
     );
   };
   const addStageAssignment = (form, machine) => {
@@ -573,11 +629,29 @@ export function bindSiteResources({
     form.elements.project_id.addEventListener('change', update);
     update();
   };
-  const equipmentForm = () => {
+  const equipmentLocations = records.can_manage_office_equipment
+    ? [{ id: 'head-office', name: 'Head Office' }, ...projects]
+    : projects;
+  const equipmentForm = (headOffice = false) => {
     modal(
-      `<form id="resource-form"><div class="modal-header"><div><h2>Register site machine</h2><p>Record whether the machine is company-owned or hired.</p></div><button type="button" data-close>×</button></div><div class="form-grid"><label class="field">Project<select name="project_id" required><option value="">Select project</option>${projectOptions(projects)}</select></label>${field('Machine / equipment name', 'name', '', '', 'required')}${select('Category', 'category', ['Excavator', 'Backhoe loader', 'Crane', 'Concrete mixer', 'Vibrator', 'Compactor / roller', 'Tipper / truck', 'Generator', 'Pump', 'Scaffolding', 'Survey equipment', 'Other'], 'required')}${field('Make and model', 'make_model')}${field('Asset / registration no.', 'registration', '', '', 'required')}${select('Ownership', 'ownership', ['In-house', 'Rented'], 'required id="ownership"')}${field('Owner / rental supplier', 'owner_supplier', '', '', 'id="owner-supplier"')}${select('Rental basis', 'rental_basis', ['Hourly', 'Daily', 'Monthly'], 'id="rental-basis"')}${records.can_view_cost ? field('Rental rate (NPR)', 'rental_rate', 'number', '0', 'min="0" step="0.01" id="rental-rate"') : ''}${field('Default operator', 'operator_name')}${field('Deployed date', 'deployed_date', 'date', siteToday())}${select('Meter unit', 'meter_unit', ['Hours', 'Kilometres'], 'required')}${field('Opening meter', 'opening_meter', 'number', '0', 'required min="0" step="0.01"')}</div><p class="form-error"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn">Register machine</button></div></form>`,
+      `<form id="resource-form"><div class="modal-header"><div><h2>Register equipment or vehicle</h2><p>Select where the equipment is based.</p></div><button type="button" data-close>×</button></div><div class="form-grid"><label class="field">Location<select name="project_id" required><option value="">Select location</option>${projectOptions(equipmentLocations)}</select></label>${field('Equipment / vehicle name', 'name', '', '', 'required')}${select('Category', 'category', ['Excavator', 'Backhoe loader', 'Crane', 'Concrete mixer', 'Vibrator', 'Compactor / roller', 'Tipper / truck', 'Car', 'Motorcycle / bike', 'Generator', 'Pump', 'Scaffolding', 'Survey equipment', 'Other'], 'required')}${field('Make and model', 'make_model')}${field('Asset / registration no.', 'registration', '', '', 'required')}${select('Ownership', 'ownership', ['In-house', 'Rented'], 'required id="ownership"')}${field('Owner / rental supplier', 'owner_supplier', '', '', 'id="owner-supplier"')}${select('Rental basis', 'rental_basis', ['Hourly', 'Daily', 'Monthly'], 'id="rental-basis"')}${records.can_view_cost ? field('Rental rate (NPR)', 'rental_rate', 'number', '0', 'min="0" step="0.01" id="rental-rate"') : ''}${field('Default operator', 'operator_name')}${field('Deployed date', 'deployed_date', 'date', siteToday())}${select('Meter unit', 'meter_unit', ['Hours', 'Kilometres'], 'required')}${field('Opening meter', 'opening_meter', 'number', '0', 'required min="0" step="0.01"')}</div><p class="form-error"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn">Register equipment</button></div></form>`,
     );
     const equipmentFormEl = document.querySelector('#resource-form');
+    addPartyLookup(equipmentFormEl.elements.owner_supplier, {
+      api,
+      canAdd: can('view:commerce') && can('manage:parties'),
+    });
+    if (headOffice) {
+      equipmentFormEl.elements.project_id.value = 'head-office';
+      equipmentFormEl.elements.meter_unit.value = 'Kilometres';
+      equipmentFormEl.elements.category.add(new Option('Select vehicle category', ''), 0);
+      equipmentFormEl.elements.category.value = '';
+    }
+
+    equipmentFormEl.elements.category.addEventListener('change', () => {
+      if (['Car', 'Motorcycle / bike'].includes(equipmentFormEl.elements.category.value))
+        equipmentFormEl.elements.meter_unit.value = 'Kilometres';
+    });
     addOperatorAssignment(equipmentFormEl);
     addStageAssignment(equipmentFormEl);
     const ownership = document.querySelector('#ownership'),
@@ -599,7 +673,7 @@ export function bindSiteResources({
   const logForm = (id) => {
     const available = records.equipment.filter((x) => !id || x.id === id);
     modal(
-      `<form id="resource-form"><div class="modal-header"><div><h2>Add daily machine log</h2><p>Capture meter usage, site status, fuel and daily work details.</p></div><button type="button" data-close>×</button></div><div class="form-grid"><label class="field">Machine<select name="equipment_id" id="log-equipment" required><option value="">Select machine</option>${available.map((x) => `<option value="${x.id}" data-meter="${e(x.hours)}" ${x.id === id ? 'selected' : ''}>${e(x.name)} · ${e(x.registration)} · ${e(projects.find((p) => p.id === x.project_id)?.name)}</option>`).join('')}</select></label><label class="field wide">Project stage<select name="milestone_id" id="log-stage"></select><small>Logs remain attached to their stage after equipment moves or work finishes.</small></label>${field('Log date', 'log_date', 'date', siteToday(), 'required')}${select('Working status', 'status', ['Working', 'Idle', 'Breakdown', 'Maintenance', 'Mobilized', 'Demobilized'], 'required')}${field('Opening meter', 'opening_meter', 'number', '', 'required min="0" step="0.01"')}${field('Closing meter', 'closing_meter', 'number', '', 'required min="0" step="0.01"')}${field('Fuel refilled / issued (litres)', 'fuel_quantity', 'number', '0', 'min="0" step="0.01"')}${records.can_view_cost ? field('Fuel cost (NPR)', 'fuel_cost', 'number', '0', 'min="0" step="0.01"') + field('Hired-in charge / expense', 'rental_charge', 'number', '0', 'min="0" step="0.01"') + field('Rental income received', 'rental_income', 'number', '0', 'min="0" step="0.01"') + field('Maintenance cost', 'maintenance_cost', 'number', '0', 'min="0" step="0.01"') + field('Maintenance / repair details', 'maintenance_details') + field('Next service date', 'next_service_date', 'date') + field('Next service meter', 'next_service_meter', 'number', '', 'min="0" step="0.01"') : ''}${field('Operator', 'operator_name')}${field('Log sheet / reference', 'reference', '', '', 'required')}<label class="field wide">Work performed / issue details<textarea name="work_description" rows="3" maxlength="1000"></textarea></label></div><p class="form-error"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn">Save daily log</button></div></form>`,
+      `<form id="resource-form"><div class="modal-header"><div><h2>Add daily machine log</h2><p>Capture meter usage, site status, fuel and daily work details.</p></div><button type="button" data-close>×</button></div><div class="form-grid"><label class="field">Machine<select name="equipment_id" id="log-equipment" required><option value="">Select machine</option>${available.map((x) => `<option value="${x.id}" data-meter="${e(x.hours)}" ${x.id === id ? 'selected' : ''}>${e(x.name)} · ${e(x.registration)} · ${e(equipmentLocationName(projects, x.project_id))}</option>`).join('')}</select></label><label class="field wide">Project stage<select name="milestone_id" id="log-stage"></select><small>Logs remain attached to their stage after equipment moves or work finishes.</small></label>${field('Log date', 'log_date', 'date', siteToday(), 'required')}${select('Working status', 'status', ['Working', 'Idle', 'Breakdown', 'Maintenance', 'Mobilized', 'Demobilized'], 'required')}${field('Opening meter', 'opening_meter', 'number', '', 'required min="0" step="0.01"')}${field('Closing meter', 'closing_meter', 'number', '', 'required min="0" step="0.01"')}${select('Work purpose', 'work_purpose', purposeOptions, 'required')}<label class="field" data-work-hours hidden>Billable on-site work hours<input name="work_hours" type="number" min="0.001" step="0.001"><small>Enter time spent working for the customer or supplier. Exclude travel and idle time.</small></label>${field('Fuel refilled / issued (litres)', 'fuel_quantity', 'number', '0', 'min="0" step="0.01"')}${records.can_view_cost ? field('Fuel cost (NPR)', 'fuel_cost', 'number', '0', 'min="0" step="0.01"') + field('Hired-in charge / expense', 'rental_charge', 'number', '0', 'min="0" step="0.01"') + field('Rental income received', 'rental_income', 'number', '0', 'min="0" step="0.01"') + field('Maintenance cost', 'maintenance_cost', 'number', '0', 'min="0" step="0.01"') + field('Maintenance / repair details', 'maintenance_details') + field('Next service date', 'next_service_date', 'date') + field('Next service meter', 'next_service_meter', 'number', '', 'min="0" step="0.01"') : ''}${field('Operator', 'operator_name')}${field('Log sheet / reference', 'reference', '', '', 'required')}<label class="field wide">Work performed / issue details<textarea name="work_description" rows="3" maxlength="1000"></textarea></label></div><p class="form-error"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn">Save daily log</button></div></form>`,
     );
     const equipmentSelect = document.querySelector('#log-equipment'),
       setMeter = () => {
@@ -640,14 +714,34 @@ export function bindSiteResources({
             )
             .join('');
         logStage.required = stages.length > 0;
+        logStage.disabled = machine?.project_id === null;
+        if (logStage.disabled) logStage.options[0].textContent = 'Head Office operations';
       };
+    document.querySelector('[name="log_date"]').addEventListener('change', updateStage);
+    const purpose = document.querySelector('[name="work_purpose"]');
+    const hours = document.querySelector('[name="work_hours"]');
+    const updateWorkHours = () => {
+      const office =
+        available.find((machine) => machine.id === equipmentSelect.value)?.project_id === null;
+      for (const option of purpose.options) {
+        if (['Client work', 'Supplier work'].includes(option.value)) option.disabled = office;
+      }
+      if (office && (purpose.selectedOptions[0]?.disabled || purpose.value === 'Unclassified'))
+        purpose.value = 'Company work';
+      const billable = ['Client work', 'Supplier work'].includes(purpose.value);
+      hours.closest('[data-work-hours]').hidden = !billable;
+      hours.required = billable;
+      if (!billable) hours.value = '';
+    };
     equipmentSelect.onchange = () => {
       setMeter();
       updateStage();
+      updateWorkHours();
     };
-    document.querySelector('[name="log_date"]').addEventListener('change', updateStage);
+    purpose.onchange = updateWorkHours;
     setMeter();
     updateStage();
+    updateWorkHours();
     submit(
       document.querySelector('#resource-form'),
       'site-resources/equipment-logs',
@@ -656,7 +750,7 @@ export function bindSiteResources({
   };
   const fuelRequestForm = (x) => {
     modal(
-      `<form id="fuel-request-form"><div class="modal-header"><div><h2>Request fuel approval</h2><p>${e(x.name)} · approval is required before refill.</p></div><button type="button" data-close>×</button></div><div class="form-grid">${field('Request date', 'request_date', 'date', siteToday(), 'required')}${field('Requested litres', 'requested_quantity', 'number', '', 'required min="0.01" step="0.01"')}${field('Fuel station / source', 'destination', 'text', '', 'maxlength="300"')}<label class="field wide">Purpose / planned work<textarea name="purpose" rows="3" required maxlength="500"></textarea></label><input type="hidden" name="equipment_id" value="${e(x.id)}"></div><p class="form-error"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn">Send for approval</button></div></form>`,
+      `<form id="fuel-request-form"><div class="modal-header"><div><h2>Request fuel approval</h2><p>${e(x.name)} · approval is required before refill.</p></div><button type="button" data-close>×</button></div><div class="form-grid">${field('Request date', 'request_date', 'date', siteToday(), 'required')}${field('Requested litres', 'requested_quantity', 'number', '', 'required min="0.01" step="0.01"')}${field('Planned fuel source', 'destination', 'text', '', 'maxlength="300" placeholder="e.g. Site drum or fuel station"')}<label class="field wide">Purpose / planned work<textarea name="purpose" rows="3" required maxlength="500"></textarea></label><input type="hidden" name="equipment_id" value="${e(x.id)}"></div><p class="form-error"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn">Send for approval</button></div></form>`,
     );
     submit(
       document.querySelector('#fuel-request-form'),
@@ -664,28 +758,58 @@ export function bindSiteResources({
       'Fuel request submitted',
     );
   };
-  const fuelFulfilForm = (r) => {
+  const fuelFulfilForm = (r, stockOnly = false) => {
+    const stocks = r.fuel_stock_options || [];
+    const station = !stockOnly && r.can_fulfil_station !== false;
+    const options = [
+      ...(station ? [['station', 'Fuel station']] : []),
+      ...stocks.map((stock) => [
+        stock.id,
+        `Site drum · ${stock.label} · ${formatQuantity(stock.stock)} L available`,
+      ]),
+    ];
+    if (!options.length) return;
+    if (options.length > 1) options.unshift(['', 'Select source']);
     modal(
-      `<form id="fuel-fulfil-form"><div class="modal-header"><div><h2>Record approved refill</h2><p>Approved up to ${e(r.approved_quantity)} litres.</p></div><button type="button" data-close>×</button></div><div class="form-grid">${field('Actual litres refilled', 'fulfilled_quantity', 'number', r.approved_quantity, 'required min="0.01" max="' + e(r.approved_quantity) + '" step="0.01"')}${field('Refill date', 'fulfilled_date', 'date', siteToday(), 'required')}${field('Receipt / fuel slip reference', 'receipt_reference', 'text', '', 'required maxlength="100"')}${field('Total invoice amount (NPR)', 'refill_amount', 'number', '', 'required min="0" step="0.01"')}<label class="field wide">Fuel invoice photo<input name="invoice_photo" type="file" accept="image/jpeg,image/png,image/webp" capture="environment"><small>JPG, PNG or WebP · up to 3 MB</small></label></div><p class="form-error"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn">Confirm refill</button></div></form>`,
+      `<form id="fuel-fulfil-form"><div class="modal-header"><div><h2>Record approved refill</h2><p>Approved up to ${formatQuantity(r.approved_quantity)} litres.</p></div><button type="button" data-close>×</button></div><div class="form-grid">${select('Refill source', 'refill_source', options, 'required')}${field('Actual litres refilled', 'fulfilled_quantity', 'number', r.approved_quantity, 'required min="0.01" max="' + e(r.approved_quantity) + '" step="0.01"')}${field('Refill date', 'fulfilled_date', 'date', siteToday(), 'required')}${field('Receipt / site fuel slip reference', 'receipt_reference', 'text', '', 'required maxlength="100"')}${field('Total invoice amount (NPR)', 'refill_amount', 'number', '', 'min="0" step="0.01"')}<label class="field wide">Fuel bill or payment receipt<input name="invoice_photo" type="file" accept="image/jpeg,image/png,image/webp"><small>For fuel station refills. Upload a JPG, PNG or WebP up to 3 MB.</small></label><p class="accounts-note wide" data-drum-help hidden>The actual litres will be deducted from the selected drum. Enter the internal fuel slip reference.</p></div><p class="form-error"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn">Confirm refill</button></div></form>`,
     );
     const form = document.querySelector('#fuel-fulfil-form');
     form.dataset.draftRecord = r.id;
+    const { refill_source, refill_amount, invoice_photo, fulfilled_quantity } = form.elements;
+    const updateSource = () => {
+      const stock = stocks.find((item) => item.id === refill_source.value);
+      for (const field of [refill_amount, invoice_photo]) {
+        field.required = refill_source.value === 'station';
+        field.disabled = !field.required;
+        field.closest('label').hidden = !field.required;
+      }
+      fulfilled_quantity.max = stock
+        ? Math.min(r.approved_quantity, stock.stock)
+        : r.approved_quantity;
+      form.querySelector('[data-drum-help]').hidden = !stock;
+    };
+    refill_source.onchange = updateSource;
+    updateSource();
     form.onsubmit = async (ev) => {
       ev.preventDefault();
       ev.submitter.disabled = true;
       try {
-        const body = Object.fromEntries(new FormData(form)),
-          photo = form.elements.invoice_photo.files[0];
-        delete body.invoice_photo;
-        if (photo) {
-          if (photo.size > 3 * 1024 * 1024) throw Error('Invoice photo must be under 3 MB');
+        const body = Object.fromEntries(new FormData(form));
+        delete body.refill_source;
+        if (refill_source.value === 'station') {
+          const photo = invoice_photo.files[0];
+          if (!photo?.size) throw Error('Upload a fuel bill or payment receipt.');
+          if (photo.size > 3 * 1024 * 1024) throw Error('The image must be 3 MB or smaller.');
           const data = await new Promise((resolve, reject) => {
             const reader = new FileReader();
             reader.onload = () => resolve(String(reader.result).split(',')[1]);
-            reader.onerror = () => reject(Error('Could not read invoice photo'));
+            reader.onerror = () => reject(Error('Could not read the receipt image.'));
             reader.readAsDataURL(photo);
           });
           body.invoice_photo = { name: photo.name, data };
+        } else {
+          if (!refill_source.value) throw Error('Select the refill source.');
+          body.fuel_stock_id = refill_source.value;
         }
         await api('site-resources/equipment-fuel-requests/' + r.id, 'PATCH', {
           ...body,
@@ -700,10 +824,17 @@ export function bindSiteResources({
       }
     };
   };
+  document.querySelectorAll('[data-drum-refill]').forEach((button) => {
+    button.onclick = () =>
+      fuelFulfilForm(
+        fuelRequests.find((r) => r.id === button.dataset.drumRefill),
+        true,
+      );
+  });
   const transferForm = (x) => {
-    const destinations = projects.filter((p) => p.id !== x.project_id);
+    const destinations = equipmentLocations.filter((p) => p.id !== (x.project_id ?? 'head-office'));
     modal(
-      `<form id="equipment-transfer-form"><div class="modal-header"><div><h2>Transfer equipment</h2><p>${e(x.name)} · currently at ${e(projects.find((p) => p.id === x.project_id)?.name)}</p></div><button type="button" data-close>×</button></div><div class="form-grid"><label class="field">Destination project<select name="to_project_id" required><option value="">Select destination</option>${projectOptions(destinations)}</select></label><label class="field">New driver / operator<select name="to_assigned_user_id"><option value="">Unassigned</option></select><small id="transfer-operator-help"></small></label>${field('Transfer date', 'transfer_date', 'date', siteToday(), 'required')}${field('Meter at handover', 'meter_reading', 'number', x.hours, 'required min="0" step="0.01"')}${field('Transfer reference', 'reference', 'text', '', 'required maxlength="100" placeholder="e.g. ET-2083-001"')}<label class="field wide">Reason / handover notes<textarea name="reason" rows="3" maxlength="1000"></textarea></label></div><p class="form-error"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn">Complete transfer</button></div></form>`,
+      `<form id="equipment-transfer-form"><input type="hidden" name="equipment_id" value="${e(x.id)}"><div class="modal-header"><div><h2>Transfer equipment</h2><p>${e(x.name)} · currently at ${e(equipmentLocationName(projects, x.project_id))}</p></div><button type="button" data-close>×</button></div><div class="form-grid"><label class="field">Destination location<select name="to_project_id" required><option value="">Select destination</option>${projectOptions(destinations)}</select></label><label class="field">New driver / operator<select name="to_assigned_user_id"><option value="">Unassigned</option></select><small id="transfer-operator-help"></small></label>${field('Transfer date', 'transfer_date', 'date', siteToday(), 'required')}${field('Meter at handover', 'meter_reading', 'number', x.hours, 'required min="0" step="any"')}${field('Transfer reference', 'reference', 'text', '', 'required maxlength="100" placeholder="e.g. ET-2083-001"')}<label class="field wide">Reason / handover notes<textarea name="reason" rows="3" maxlength="1000"></textarea></label></div><p class="form-error"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn">Complete transfer</button></div></form>`,
     );
     const transfer = document.querySelector('#equipment-transfer-form'),
       projectSelect = transfer.elements.to_project_id,
@@ -713,7 +844,9 @@ export function bindSiteResources({
           candidates = [
             ...new Map(
               (records.operators || [])
-                .filter((o) => o.project_id === projectId || !o.project_id)
+                .filter(
+                  (o) => projectId === 'head-office' || o.project_id === projectId || !o.project_id,
+                )
                 .map((o) => [o.id, o]),
             ).values(),
           ];
@@ -739,8 +872,12 @@ export function bindSiteResources({
       option = (value, label = value) =>
         `<option value="${e(value)}" ${usage === value ? 'selected' : ''}>${e(label)}</option>`;
     modal(
-      `<form id="equipment-details-form"><div class="modal-header"><div><h2>Update equipment details</h2><p>${e(x.name)} · ${e(x.registration)}</p></div><button type="button" data-close>×</button></div><div class="form-grid"><label class="field">Current project / site<select name="project_id" required>${projectOptions(projects, x.project_id)}</select></label>${field('Machine name', 'name', 'text', x.name, 'required')}${field('Category', 'category', 'text', x.category || 'Machine', 'required')}${field('Make and model', 'make_model', 'text', x.make_model)}${field('Asset / registration no.', 'registration', 'text', x.registration, 'required')}<label class="field">Ownership<select name="ownership" required><option ${x.ownership === 'In-house' ? 'selected' : ''}>In-house</option><option ${x.ownership === 'Rented' ? 'selected' : ''}>Rented</option></select></label><label class="field">Current use<select name="usage_mode" id="equipment-usage" required>${option('Company project')}${option('Rented out')}${option('Hired in')}</select></label>${field('Owner / rental supplier', 'owner_supplier', 'text', x.owner_supplier)}${field('Rented out to', 'renter_name', 'text', x.renter_name)}<label class="field">Rental basis<select name="rental_basis"><option value="">Not applicable</option>${['Hourly', 'Daily', 'Monthly'].map((v) => `<option ${x.rental_basis === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label>${records.can_view_cost ? field('Rental rate (NPR)', 'rental_rate', 'number', x.rental_rate || 0, 'min="0" step="0.01"') : ''}${field('Default operator', 'operator_name', 'text', x.operator_name)}${field('Deployment date', 'deployed_date', 'date', d(x.deployed_date))}${field('Purchase date', 'purchase_date', 'date', d(x.purchase_date))}${field('Engine number', 'engine_no', 'text', x.engine_no)}${field('Chassis number', 'chassis_no', 'text', x.chassis_no)}${field('Insurer', 'insurer', 'text', x.insurer)}${field('Insurance policy number', 'insurance_policy', 'text', x.insurance_policy)}${field('Insurance renewal', 'insurance_expiry', 'date', d(x.insurance_expiry))}${field('Road tax renewal', 'tax_expiry', 'date', d(x.tax_expiry))}${field('Fitness / inspection renewal', 'fitness_expiry', 'date', d(x.fitness_expiry))}<label class="field">Meter unit<select name="meter_unit"><option ${x.meter_unit === 'Hours' ? 'selected' : ''}>Hours</option><option ${x.meter_unit === 'Kilometres' ? 'selected' : ''}>Kilometres</option></select></label><label class="field wide">Notes<textarea name="notes" rows="3">${e(x.notes)}</textarea></label></div><p class="form-error"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn">Save equipment details</button></div></form>`,
+      `<form id="equipment-details-form"><div class="modal-header"><div><h2>Update equipment details</h2><p>${e(x.name)} · ${e(x.registration)}</p></div><button type="button" data-close>×</button></div><div class="form-grid"><label class="field">Location<select name="project_id" required>${projectOptions(equipmentLocations, x.project_id ?? 'head-office')}</select></label>${field('Machine name', 'name', 'text', x.name, 'required')}${field('Category', 'category', 'text', x.category || 'Machine', 'required')}${field('Make and model', 'make_model', 'text', x.make_model)}${field('Asset / registration no.', 'registration', 'text', x.registration, 'required')}<label class="field">Ownership<select name="ownership" required><option ${x.ownership === 'In-house' ? 'selected' : ''}>In-house</option><option ${x.ownership === 'Rented' ? 'selected' : ''}>Rented</option></select></label><label class="field">Current use<select name="usage_mode" id="equipment-usage" required>${option('Company project', 'Company operations')}${option('Rented out')}${option('Hired in')}</select></label>${field('Owner / rental supplier', 'owner_supplier', 'text', x.owner_supplier)}${field('Rented out to', 'renter_name', 'text', x.renter_name)}<label class="field">Rental basis<select name="rental_basis"><option value="">Not applicable</option>${['Hourly', 'Daily', 'Monthly'].map((v) => `<option ${x.rental_basis === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label>${records.can_view_cost ? field('Rental rate (NPR)', 'rental_rate', 'number', x.rental_rate || 0, 'min="0" step="0.01"') : ''}${field('Default operator', 'operator_name', 'text', x.operator_name)}${field('Deployment date', 'deployed_date', 'date', d(x.deployed_date))}${field('Purchase date', 'purchase_date', 'date', d(x.purchase_date))}${field('Engine number', 'engine_no', 'text', x.engine_no)}${field('Chassis number', 'chassis_no', 'text', x.chassis_no)}${field('Insurer', 'insurer', 'text', x.insurer)}${field('Insurance policy number', 'insurance_policy', 'text', x.insurance_policy)}${field('Insurance renewal', 'insurance_expiry', 'date', d(x.insurance_expiry))}${field('Road tax renewal', 'tax_expiry', 'date', d(x.tax_expiry))}${field('Fitness / inspection renewal', 'fitness_expiry', 'date', d(x.fitness_expiry))}<label class="field">Meter unit<select name="meter_unit"><option ${x.meter_unit === 'Hours' ? 'selected' : ''}>Hours</option><option ${x.meter_unit === 'Kilometres' ? 'selected' : ''}>Kilometres</option></select></label><label class="field wide">Notes<textarea name="notes" rows="3">${e(x.notes)}</textarea></label></div><p class="form-error"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn">Save equipment details</button></div></form>`,
     );
+    const form = document.querySelector('#equipment-details-form');
+    const canAddParty = can('view:commerce') && can('manage:parties');
+    addPartyLookup(form.elements.owner_supplier, { api, canAdd: canAddParty });
+    addPartyLookup(form.elements.renter_name, { api, canAdd: canAddParty, type: 'Client' });
     addOperatorAssignment(document.querySelector('#equipment-details-form'), x.assigned_user_id);
     addStageAssignment(document.querySelector('#equipment-details-form'), x);
     submit(
@@ -781,8 +918,8 @@ export function bindSiteResources({
       renewal = (label, value) =>
         `<div class="renewal-card ${value && value <= siteToday() ? 'expired' : ''}"><span>${label}</span><strong>${value ? d(value) : 'Not recorded'}</strong></div>`;
     modal(
-      `<div class="equipment-workspace"><div class="modal-header"><div><h2>${e(x.name)}</h2><p>${e(x.registration)} · ${e(x.make_model || x.category)}</p></div><button data-close>×</button></div><div class="equipment-detail-actions">${pill(x.status)} ${pill(x.ownership)} ${pill(x.usage_mode || (x.ownership === 'Rented' ? 'Hired in' : 'Company project'))}<span>${e(projects.find((p) => p.id === x.project_id)?.name)}</span>${can('create:equipment') ? '<button class="btn secondary" id="transfer-equipment">Transfer</button><button class="btn secondary" id="edit-equipment-details">Edit details</button>' : ''}${can('create:equipment') || can('submit:equipment_logs') ? '<button class="btn secondary" id="request-maintenance">Request maintenance</button><button class="btn secondary" id="request-equipment-fuel">Request fuel</button><button class="btn" id="detail-machine-log">+ Daily log</button>' : ''}</div><div class="equipment-detail-body"><div class="project-metrics"><div class="project-metric"><small>Current meter</small><strong>${e(x.hours)} ${e(x.meter_unit)}</strong><span>${machineLogs.length} daily logs</span></div><div class="project-metric"><small>Recorded usage</small><strong>${usage.toLocaleString()} ${e(x.meter_unit)}</strong><span>From daily opening and closing readings</span></div><div class="project-metric"><small>Fuel issued / refilled</small><strong>${fuel.toLocaleString()} L</strong><span>Confirmed fuel refill records</span></div>${records.can_view_cost ? `<div class="project-metric"><small>Rental income</small><strong>${cash(income)}</strong><span>Outside hire income</span></div><div class="project-metric"><small>Operating expense</small><strong>${cash(cost + machineFuel.filter((r) => r.status === 'Fulfilled').reduce((n, r) => n + Number(r.refill_amount || 0), 0) + (records.equipment_maintenance_requests || []).filter((r) => r.equipment_id === id && r.status === 'Completed').reduce((n, r) => n + Number(r.actual_cost || 0), 0))}</strong><span>Fuel, hire and maintenance</span></div><div class="project-metric"><small>Net machine result</small><strong>${cash(income - cost)}</strong><span>Income less recorded expenses</span></div>` : ''}</div><section class="equipment-detail-section"><h3>Asset and deployment</h3><dl class="equipment-facts">${[
-        ['Current site', projects.find((p) => p.id === x.project_id)?.name],
+      `<div class="equipment-workspace"><div class="modal-header"><div><h2>${e(x.name)}</h2><p>${e(x.registration)} · ${e(x.make_model || x.category)}</p></div><button data-close>×</button></div><div class="equipment-detail-actions">${pill(x.status)} ${pill(x.ownership)} ${pill(x.usage_mode || (x.ownership === 'Rented' ? 'Hired in' : 'Company project'))}<span>${e(equipmentLocationName(projects, x.project_id))}</span>${can('create:equipment') ? '<button class="btn secondary" id="transfer-equipment">Transfer</button><button class="btn secondary" id="edit-equipment-details">Edit details</button>' : ''}${can('create:equipment') || can('submit:equipment_logs') ? '<button class="btn secondary" id="request-maintenance">Request maintenance</button><button class="btn secondary" id="request-equipment-fuel">Request fuel</button><button class="btn" id="detail-machine-log">+ Daily log</button>' : ''}</div><div class="equipment-detail-body"><div class="project-metrics"><div class="project-metric"><small>Current meter</small><strong>${e(x.hours)} ${e(x.meter_unit)}</strong><span>${machineLogs.length} daily logs</span></div><div class="project-metric"><small>Recorded usage</small><strong>${usage.toLocaleString()} ${e(x.meter_unit)}</strong><span>From daily opening and closing readings</span></div><div class="project-metric"><small>Fuel issued / refilled</small><strong>${fuel.toLocaleString()} L</strong><span>Confirmed fuel refill records</span></div>${records.can_view_cost ? `<div class="project-metric"><small>Rental income</small><strong>${cash(income)}</strong><span>Outside hire income</span></div><div class="project-metric"><small>Operating expense</small><strong>${cash(cost + machineFuel.filter((r) => r.status === 'Fulfilled').reduce((n, r) => n + Number(r.refill_amount || 0), 0) + (records.equipment_maintenance_requests || []).filter((r) => r.equipment_id === id && r.status === 'Completed').reduce((n, r) => n + Number(r.actual_cost || 0), 0))}</strong><span>Fuel, hire and maintenance</span></div><div class="project-metric"><small>Net machine result</small><strong>${cash(income - cost)}</strong><span>Income less recorded expenses</span></div>` : ''}</div><section class="equipment-detail-section"><h3>Asset and deployment</h3><dl class="equipment-facts">${[
+        ['Location', equipmentLocationName(projects, x.project_id)],
         ['Operator', x.operator_name || 'Unassigned'],
         ['Owner / supplier', x.owner_supplier || 'Company owned'],
         ['Rented out to', x.renter_name || '—'],
@@ -796,25 +933,25 @@ export function bindSiteResources({
         .map(([k, v]) => `<div><dt>${k}</dt><dd>${e(v)}</dd></div>`)
         .join(
           '',
-        )}</dl></section>${maintenanceHistory(records, id)}<section class="equipment-detail-section"><h3>Fuel approvals and refills</h3>${table(
+        )}</dl></section>${maintenanceHistory(records, id, x.meter_unit)}<section class="equipment-detail-section"><h3>Fuel approvals and refills</h3>${table(
         ['Request', 'Quantity', 'Purpose / station', 'Decision', 'Refill'],
         machineFuel.map(
           (r) =>
-            `<tr><td>${d(r.request_date)}<small>${e(r.requested_by_name)}</small></td><td>Requested ${e(r.requested_quantity)} L<small>${r.approved_quantity ? 'Approved ' + e(r.approved_quantity) + ' L' : ''}</small></td><td>${e(r.purpose)}<small>${e(r.destination || 'Source not specified')}</small></td><td>${pill(r.status)}<small>${r.reviewed_by_name ? 'By ' + e(r.reviewed_by_name) : 'Awaiting review'}</small></td><td>${r.status === 'Approved' ? `<button class="linkbutton" data-fuel-fulfil="${r.id}">Record refill</button>` : r.status === 'Fulfilled' ? `${e(r.fulfilled_quantity)} L<small>${d(r.fulfilled_date)} · ${e(r.receipt_reference)}</small>${r.refill_amount != null ? `<small>${cash(r.refill_amount)}</small>` : ''}${r.invoice_photo ? `<small>Click photo to view</small><img tabindex="0" role="button" title="Click to view invoice" alt="Fuel invoice" style="display:block;max-width:180px;max-height:160px;object-fit:contain" src="data:${e(r.invoice_photo.type)};base64,${e(r.invoice_photo.data)}">` : ''}` : '—'}</td></tr>`,
+            `<tr><td>${d(r.request_date)}<small>${e(r.requested_by_name)}</small></td><td>Requested ${formatQuantity(r.requested_quantity)} L<small>${r.approved_quantity ? 'Approved ' + formatQuantity(r.approved_quantity) + ' L' : ''}</small></td><td>${e(r.purpose)}<small>${e(r.destination || 'Source not specified')}</small></td><td>${pill(r.status)}<small>${r.reviewed_by_name ? 'By ' + e(r.reviewed_by_name) : 'Awaiting review'}</small></td><td>${r.can_fulfil && (r.can_fulfil_station || r.fuel_stock_options?.length) ? `<button class="linkbutton" data-fuel-fulfil="${r.id}">Record refill</button>` : r.status === 'Fulfilled' ? `${formatQuantity(r.fulfilled_quantity)} L<small>${d(r.fulfilled_date)} · ${e(r.receipt_reference)}</small>${r.stock_source ? `<small>${e(r.stock_source)}</small>` : ''}${r.refill_amount != null ? `<small>${cash(r.refill_amount)}</small>` : ''}${r.invoice_photo ? `<small>Click photo to view</small><img tabindex="0" role="button" title="Click to view invoice" alt="Fuel invoice" style="display:block;max-width:180px;max-height:160px;object-fit:contain" src="data:${e(r.invoice_photo.type)};base64,${e(r.invoice_photo.data)}">` : ''}` : '—'}</td></tr>`,
         ),
         'No fuel requests recorded.',
       )}</section><section class="equipment-detail-section"><h3>Transfer history</h3>${table(
         [
           'Date / reference',
-          'From project',
-          'To project',
+          'From location',
+          'To location',
           'Driver / operator handover',
           'Meter / reason',
         ],
         machineTransfers.map((t) => {
           const from = (records.operators || []).find((o) => o.id === t.from_assigned_user_id),
             to = (records.operators || []).find((o) => o.id === t.to_assigned_user_id);
-          return `<tr><td>${d(t.transfer_date)}<small>${e(t.reference)}</small></td><td>${e(projects.find((p) => p.id === t.from_project_id)?.name || 'Previous project')}</td><td>${e(projects.find((p) => p.id === t.to_project_id)?.name || 'Current project')}</td><td>${e(from?.name || 'Unassigned')} → ${e(to?.name || 'Unassigned')}<small>Transferred by ${e(t.created_by_name)}</small></td><td>${e(t.meter_reading)} ${e(x.meter_unit)}<small>${e(t.reason || 'No handover note')}</small></td></tr>`;
+          return `<tr><td>${d(t.transfer_date)}<small>${e(t.reference)}</small></td><td>${e(equipmentLocationName(projects, t.from_project_id, 'Previous project'))}</td><td>${e(equipmentLocationName(projects, t.to_project_id, 'Current project'))}</td><td>${e(from?.name || 'Unassigned')} → ${e(to?.name || 'Unassigned')}<small>Transferred by ${e(t.created_by_name)}</small></td><td>${e(t.meter_reading)} ${e(x.meter_unit)}<small>${e(t.reason || 'No handover note')}</small></td></tr>`;
         }),
         'No project transfers recorded.',
       )}</section><section class="equipment-detail-section"><h3>Renewals and compliance</h3><div class="renewal-grid">${renewal('Insurance', x.insurance_expiry)}${renewal('Road tax', x.tax_expiry)}${renewal('Fitness / inspection', x.fitness_expiry)}</div></section><section class="equipment-detail-section"><h3>Daily work, fuel and cost history</h3>${table(
@@ -828,13 +965,24 @@ export function bindSiteResources({
         ],
         machineLogs.map(
           (l) =>
-            `<tr><td>${d(l.log_date)}<small>${e(l.reference)}</small></td><td>${pill(l.status)}</td><td>${e(l.opening_meter)} → ${e(l.closing_meter)}<small>${Number(l.closing_meter) - Number(l.opening_meter)} ${e(x.meter_unit)}</small></td><td>${e(l.fuel_quantity)} L</td>${records.can_view_cost ? `<td>${cash(Number(l.fuel_cost) + Number(l.rental_charge) + Number(l.maintenance_cost))}<small>Income ${cash(l.rental_income)} · Fuel ${cash(l.fuel_cost)} · Hire ${cash(l.rental_charge)} · Repair ${cash(l.maintenance_cost)}</small></td>` : ''}<td>${e(l.operator_name || 'No operator')}<small>${e(l.work_description || 'No work note')}</small><small>Stage: ${e(l.stage_title || 'Not tagged')}</small>${l.maintenance_details ? `<small>Maintenance: ${e(l.maintenance_details)}</small>` : ''}${l.next_service_date || l.next_service_meter != null ? `<small>Next service: ${e(d(l.next_service_date) || 'date not set')}${l.next_service_meter != null ? ' · meter ' + e(l.next_service_meter) : ''}</small>` : ''}</td></tr>`,
+            `<tr><td>${d(l.log_date)}<small>${e(l.reference)}</small></td><td>${pill(l.status)}</td><td>${e(l.opening_meter)} → ${e(l.closing_meter)}<small>${Number(l.closing_meter) - Number(l.opening_meter)} ${e(x.meter_unit)}</small></td><td>${formatQuantity(l.fuel_quantity)} L</td>${records.can_view_cost ? `<td>${cash(Number(l.fuel_cost) + Number(l.rental_charge) + Number(l.maintenance_cost))}<small>Income ${cash(l.rental_income)} · Fuel ${cash(l.fuel_cost)} · Hire ${cash(l.rental_charge)} · Repair ${cash(l.maintenance_cost)}</small></td>` : ''}<td>${e(l.operator_name || 'No operator')}<small>${e(l.work_description || 'No work note')}</small><small>Stage: ${e(l.stage_title || 'Not tagged')}</small>${l.maintenance_details ? `<small>Maintenance: ${e(l.maintenance_details)}</small>` : ''}${l.next_service_date || l.next_service_meter != null ? `<small>Next service: ${e(d(l.next_service_date) || 'date not set')}${l.next_service_meter != null ? ' · meter ' + e(l.next_service_meter) : ''}</small>` : ''}</td></tr>`,
         ),
         'No daily logs have been recorded.',
-      )}</section>${x.notes ? `<section class="equipment-detail-section"><h3>Notes</h3><p>${e(x.notes)}</p></section>` : ''}</div></div>`,
+      )}</section>${equipmentBillingPanel({
+        logs: machineLogs,
+        projects,
+        canLog: can('create:equipment') || can('submit:equipment_logs'),
+        canDraft: Boolean(openWorkBill && can('create:bills')),
+      })}${x.notes ? `<section class="equipment-detail-section"><h3>Notes</h3><p>${e(x.notes)}</p></section>` : ''}</div></div>`,
     );
     organizeEquipmentWorkspace();
-    bindMaintenance({ machine: x, records, modal, api, close, refresh, toast });
+    bindEquipmentBillingPanel(document.querySelector('[data-equipment-work]'), {
+      logs: machineLogs,
+      vehicle: x,
+      onLog: () => logForm(id),
+      onDraft: openWorkBill,
+    });
+    bindMaintenance({ machine: x, records, modal, api, can, close, refresh, toast });
     document.querySelector('.modal')?.classList.add('project-wide-modal');
     document
       .querySelector('#request-equipment-fuel')
@@ -853,7 +1001,18 @@ export function bindSiteResources({
     document.querySelector('#detail-machine-log')?.addEventListener('click', () => logForm(id));
   };
   equipmentRecordOpener = equipmentDetail;
-  document.querySelector('#new-material')?.addEventListener('click', materialForm);
+  document.querySelector('#new-material')?.addEventListener('click', () => materialForm());
+  document
+    .querySelector('#new-fuel-drum')
+    ?.addEventListener('click', () =>
+      materialForm({ fuel: true, projectId: projects.length === 1 ? projects[0].id : '' }),
+    );
+  document.querySelectorAll('[data-add-site-drum]').forEach((button) => {
+    button.onclick = () => materialForm({ fuel: true, projectId: button.dataset.addSiteDrum });
+  });
+  document.querySelectorAll('[data-fuel-receipt]').forEach((button) => {
+    button.onclick = () => movementForm(button.dataset.fuelReceipt, true);
+  });
   document.querySelector('#new-stock-count')?.addEventListener('click', stockCountForm);
   document.querySelectorAll('[data-stock-count-review]').forEach((button) => {
     button.onclick = () => {
@@ -875,7 +1034,10 @@ export function bindSiteResources({
       if (request) equipmentRequestReview(request);
     };
   });
-  document.querySelector('#new-equipment')?.addEventListener('click', equipmentForm);
+  document.querySelector('#new-equipment')?.addEventListener('click', () => equipmentForm());
+  document
+    .querySelector('#new-office-vehicle')
+    ?.addEventListener('click', () => equipmentForm(true));
   document.querySelector('#new-machine-log')?.addEventListener('click', () => logForm());
   document
     .querySelectorAll('[data-machine-log]')
@@ -906,6 +1068,7 @@ export function bindSiteResources({
         }
       }),
   );
+  return pageReady;
 }
 
 function organizeEquipmentWorkspace() {
@@ -916,6 +1079,7 @@ function organizeEquipmentWorkspace() {
     ['overview', 'Overview'],
     ['timeline', 'Timeline'],
     ['fuel', 'Fuel'],
+    ['billing', 'Work billing'],
     ['maintenance', 'Maintenance'],
     ['documents', 'Documents & renewals'],
   ];
@@ -942,15 +1106,17 @@ function organizeEquipmentWorkspace() {
   }
   for (const child of [...body.children]) {
     const title = child.querySelector('h3')?.textContent || '';
-    const key = title.includes('Maintenance')
-      ? 'maintenance'
-      : title.includes('Fuel approvals')
-        ? 'fuel'
-        : title.includes('Transfer') || title.includes('Daily work')
-          ? 'timeline'
-          : title.includes('Renewals')
-            ? 'documents'
-            : 'overview';
+    const key = child.hasAttribute('data-equipment-work')
+      ? 'billing'
+      : title.includes('Maintenance')
+        ? 'maintenance'
+        : title.includes('Fuel approvals')
+          ? 'fuel'
+          : title.includes('Transfer') || title.includes('Daily work')
+            ? 'timeline'
+            : title.includes('Renewals')
+              ? 'documents'
+              : 'overview';
     panels.get(key).append(child);
   }
   body.replaceChildren(...panels.values());

@@ -1,15 +1,10 @@
+import { formatNpr } from './ui-utils.js';
 const e = (v) =>
   String(v ?? '').replace(
     /[&<>"']/g,
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
   );
-const money = (v) =>
-  v == null
-    ? 'Not set'
-    : 'NPR ' +
-      new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(
-        Number(v),
-      );
+const money = (v) => (v == null ? 'Not set' : formatNpr(v));
 export async function loadCostControl(context) {
   const { root, id, api, modal, close, toast, enhanceDataTables, csrf, company } = context;
   if (!root) return;

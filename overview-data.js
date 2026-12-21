@@ -44,6 +44,7 @@ export function canReadRegister(user, table) {
 export async function overviewData({
   records,
   scope,
+  accountingScope = scope,
   user,
   include,
   siteResources,
@@ -61,11 +62,11 @@ export async function overviewData({
       // Expense and task services supply extra state used by their existing workflows.
       const rows =
         table === 'expenses'
-          ? await records.list(table, { scope })
+          ? await records.list(table, { scope: accountingScope })
           : table === 'tasks'
             ? await taskService.list(user, allowed, scope)
             : await records.list(table, {
-                scope,
+                scope: table === 'projects' ? accountingScope : scope,
                 includeUnassigned: ['director', 'hr'].includes(user.role),
               });
       result[table] = rows.map((row) => publicRecord(table, row, user));
@@ -81,7 +82,15 @@ export async function overviewData({
       ['cost_codes', 'project_milestones'].map((table) => records.list(table, { scope })),
     );
     result.projects = result.projects.map((project) => {
-      const progress = calculatePackageProgress(project.id, codes, stages);
+      const progress = calculatePackageProgress(
+        project.id,
+        codes,
+        stages,
+        new Intl.DateTimeFormat('en-CA', {
+          timeZone: project.review_settings?.time_zone || 'Asia/Kathmandu',
+        }).format(new Date()),
+        project.review_settings?.holidays,
+      );
       return progress
         ? {
             ...project,

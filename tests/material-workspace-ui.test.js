@@ -5,7 +5,7 @@ import {
   storeRequestsView,
   sourcingHistoryView,
 } from '../public/procurement-ui.js';
-import { siteResourcesView } from '../public/site-resources-ui.js';
+import { selectMaterialSection, siteResourcesView } from '../public/site-resources-ui.js';
 const records = {
   requests: [],
   purchase_orders: [
@@ -206,7 +206,7 @@ test('store request register separates requester and storekeeper controls and es
         project_id: 'p',
         material_id: 'm',
         request_no: 'SR-1',
-        quantity: 10,
+        quantity: '10.000000',
         purpose: '<footings>',
         recipient: 'Crew',
         status: 'Partially issued',
@@ -214,23 +214,27 @@ test('store request register separates requester and storekeeper controls and es
         requested_by_name: 'Manager',
       },
     ],
-    store_issues: [{ store_request_id: 's', quantity: 4 }],
+    store_issues: [{ store_request_id: 's', quantity: '4.250000' }],
     can_request_store: true,
     can_issue_store: false,
   };
   let html = storeRequestsView({
     records: common,
     materials: [
-      { id: 'm', name: 'Cement', stock: 8, unit: 'bags', store_location: 'Office store' },
+      { id: 'm', name: 'Cement', stock: '8.500000', unit: 'bags', store_location: 'Office store' },
     ],
     projects: [],
     user: { id: 'pm', role: 'project_manager' },
   });
   assert.match(html, /new-store-request/);
   assert.doesNotMatch(html, /data-store-issue=/);
-  assert.match(html, /6 remaining/);
+  assert.match(html, /5.75 remaining/);
   assert.match(html, /&lt;footings&gt;/);
   assert.match(html, /Office store/);
+  assert.match(html, /10 bags/);
+  assert.match(html, /8\.5 bags/);
+  assert.match(html, /4\.25 issued/);
+  assert.doesNotMatch(html, /\.\d*0000/);
   html = storeRequestsView({
     records: { ...common, can_request_store: false, can_issue_store: true },
     materials: [],
@@ -239,4 +243,61 @@ test('store request register separates requester and storekeeper controls and es
   });
   assert.match(html, /data-store-issue="s"/);
   assert.doesNotMatch(html, /id="new-store-request"/);
+});
+
+test('storekeepers can manage site fuel stock and approved equipment refills', () => {
+  selectMaterialSection('fuel');
+  try {
+    const html = siteResourcesView({
+      page: 'Materials',
+      records: {
+        equipment: [
+          { id: 'machine', name: 'Site crane', project_id: 'p' },
+          { id: 'other-machine', name: 'JCB', project_id: 'other' },
+        ],
+        materials: [
+          {
+            id: 'drum',
+            project_id: 'p',
+            name: 'Diesel',
+            store_location: 'Drum 1',
+            stock: '155.000000',
+            minimum: '30.500000',
+            is_fuel_stock: true,
+          },
+          { id: 'cement', project_id: 'p', name: 'Cement', store_location: 'Store', stock: 50 },
+        ],
+        equipment_fuel_requests: [
+          {
+            id: 'ready',
+            equipment_id: 'machine',
+            project_id: 'p',
+            approved_quantity: 25,
+            can_fulfil: true,
+            fuel_stock_options: [{ id: 'drum' }],
+          },
+          { id: 'elsewhere', equipment_id: 'other-machine', project_id: 'other', can_fulfil: true },
+        ],
+      },
+      projects: [
+        { id: 'p', name: 'West Site' },
+        { id: 'other', name: 'East Site' },
+      ],
+      can: (permission) => permission === 'create:materials',
+    });
+    assert.match(html, /Site crane/);
+    assert.match(html, /West Site/);
+    assert.match(html, /Drum 1/);
+    assert.match(html, /155 L/);
+    assert.match(html, /30\.5 L/);
+    assert.doesNotMatch(html, /155\.000000|30\.500000/);
+    assert.match(html, /data-fuel-receipt="drum"/);
+    assert.match(html, /id="new-fuel-drum"/);
+    assert.match(html, /data-add-site-drum="other"/);
+    assert.doesNotMatch(html, /Cement/);
+    assert.match(html, /data-drum-refill="ready"/);
+    assert.doesNotMatch(html, /data-drum-refill="elsewhere"/);
+  } finally {
+    selectMaterialSection('stock');
+  }
 });

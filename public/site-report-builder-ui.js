@@ -1,3 +1,4 @@
+import { formatQuantity } from './ui-utils.js';
 const esc = (value) =>
   String(value ?? '').replace(
     /[&<>"']/g,
@@ -62,7 +63,7 @@ export async function loadSiteReportBuilder({
   const section = (title, body) =>
     `<section class="site-report-section"><h3>${esc(title)}</h3>${body}</section>`;
   const quantity = (value, unit = '') =>
-    value == null || value === '' ? 'Not set' : `${esc(value)} ${esc(unit)}`.trim();
+    value == null || value === '' ? 'Not set' : `${formatQuantity(value)} ${esc(unit)}`.trim();
   const structuredRows = (rows, format, empty) =>
     (rows || []).map((row) => `<article>${format(row)}</article>`).join('') || `<p>${empty}</p>`;
   const open = (id) => {
@@ -81,7 +82,7 @@ export async function loadSiteReportBuilder({
             `<strong>${esc(row.activity)}${row.location ? ` · ${esc(row.location)}` : ''}</strong><small>${esc(row.work_package || 'No work package')} · planned ${quantity(row.planned_quantity, row.unit)} · achieved ${quantity(row.achieved_quantity, row.unit)} · variance ${quantity(row.variance, row.unit)}</small><p>${esc(row.remarks)}</p>`,
           'No detailed activities.',
         ),
-      )}${section('Labour & attendance', `<p>${snapshot.labour.summary.entries} entries · ${snapshot.labour.summary.hours} regular hours · ${snapshot.labour.summary.overtime_hours} overtime hours</p>${snapshot.labour.rows.map((row) => `<article><strong>${esc(row.worker_name)} · ${esc(row.trade)}</strong><small>${esc(row.attendance_status)} · ${esc(row.verification_status)}</small><p>${esc(row.work_description)}</p></article>`).join('') || '<p>No accessible individual attendance.</p>'}`)}${section('Equipment', snapshot.equipment.map((row) => `<article><strong>${esc(row.name)} · ${esc(row.status)}</strong><small>${esc(row.approval_status)} · fuel ${esc(row.fuel_quantity)} L</small><p>${esc(row.work_description)}</p></article>`).join('') || '<p>No equipment logs.</p>')}${section('Materials', snapshot.materials.map((row) => `<article><strong>${esc(row.material_name)} · ${esc(row.type)}</strong><small>${esc(row.quantity)} ${esc(row.unit)} · ${esc(row.reference)}</small></article>`).join('') || '<p>No material movements.</p>')}${section('Safety & quality', [...snapshot.safety, ...snapshot.quality].map((row) => `<article><strong>${esc(row.kind)} · ${esc(row.title)}</strong><small>${esc(row.status)} · ${esc(row.responsible_person)}</small></article>`).join('') || '<p>No safety or quality activity captured.</p>')}${section(
+      )}${section('Labour & attendance', `<p>${snapshot.labour.summary.entries} entries · ${snapshot.labour.summary.hours} regular hours · ${snapshot.labour.summary.overtime_hours} overtime hours</p>${snapshot.labour.rows.map((row) => `<article><strong>${esc(row.worker_name)} · ${esc(row.trade)}</strong><small>${esc(row.attendance_status)} · ${esc(row.verification_status)}</small><p>${esc(row.work_description)}</p></article>`).join('') || '<p>No accessible individual attendance.</p>'}`)}${section('Equipment', snapshot.equipment.map((row) => `<article><strong>${esc(row.name)} · ${esc(row.status)}</strong><small>${esc(row.approval_status)} · fuel ${formatQuantity(row.fuel_quantity)} L</small><p>${esc(row.work_description)}</p></article>`).join('') || '<p>No equipment logs.</p>')}${section('Materials', snapshot.materials.map((row) => `<article><strong>${esc(row.material_name)} · ${esc(row.type)}</strong><small>${formatQuantity(row.quantity)} ${esc(row.unit)} · ${esc(row.reference)}</small></article>`).join('') || '<p>No material movements.</p>')}${section('Safety & quality', [...snapshot.safety, ...snapshot.quality].map((row) => `<article><strong>${esc(row.kind)} · ${esc(row.title)}</strong><small>${esc(row.status)} · ${esc(row.responsible_person)}</small></article>`).join('') || '<p>No safety or quality activity captured.</p>')}${section(
         'Delays / blockers',
         structuredRows(
           report.delays,

@@ -16,6 +16,7 @@ export function newSubmissionId(random = globalThis.crypto) {
   ].join('-');
 }
 const fields = new Set([
+  'refill_source',
   'fulfilled_quantity',
   'fulfilled_date',
   'receipt_reference',

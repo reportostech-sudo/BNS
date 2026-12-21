@@ -5,6 +5,15 @@ export function createWriteGate({ timeoutMs = 30000 } = {}) {
     get busy() {
       return busy;
     },
+    async runWrite(handler) {
+      if (busy) throw Object.assign(Error('A local backup is being captured.'), { status: 503 });
+      active++;
+      try {
+        return await handler();
+      } finally {
+        active--;
+      }
+    },
     wrap(handler) {
       return async (req, res) => {
         const pathname = new URL(req.url, 'http://localhost').pathname,

@@ -1,9 +1,6 @@
-const e = (v) =>
-  String(v ?? '').replace(
-    /[&<>"']/g,
-    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
-  );
-const cash = (v) => 'NPR ' + Number(v || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 });
+import { bindPartyPickers, partyPicker } from './party-picker.js';
+import { escapeHtml as e, formatNpr as cash, shortDate } from './ui-utils.js';
+
 export function expenseReviewPanel({
   fuel = [],
   maintenance = [],
@@ -17,7 +14,7 @@ export function expenseReviewPanel({
 }) {
   const records = [
     ...fuel
-      .filter((r) => r.status === 'Fulfilled')
+      .filter((r) => r.status === 'Fulfilled' && !r.stock_movement_id)
       .map((r) => ({
         ...r,
         kind: 'fuel',
@@ -35,7 +32,7 @@ export function expenseReviewPanel({
         expense_date: r.completed_date,
       })),
   ];
-  return `<div class="resource-grid">${
+  return `<div class="expense-review-list">${
     records
       .map((r) => {
         const review = reviews.find((v) => v.id === r.id),
@@ -50,16 +47,91 @@ export function expenseReviewPanel({
                   : Number(bill.settled) > 0
                     ? 'Partially paid'
                     : 'Unpaid'
-            : review?.operational_status || 'Pending verification',
+            : review?.operational_status === 'Pending'
+              ? 'Pending verification'
+              : review?.operational_status || 'Pending verification',
           self = [r.requested_by, r.fulfilled_by, r.completed_by].includes(userId),
           machine = equipment.find((m) => m.id === r.equipment_id);
-        return `<article class="card"><div class="card-head"><div><h2>${e(r.equipment_name || machine?.name || 'Equipment')} · ${r.kind === 'fuel' ? 'Fuel refill' : 'Maintenance'}</h2><p>${e(String(r.expense_date || '').slice(0, 10))} · ${e(projects.find((p) => p.id === r.project_id)?.name || 'Assigned project')} · ${e(r.receipt_reference)}</p></div><strong>${r.value == null ? 'Amount missing' : cash(r.value)}</strong></div><div style="padding:0 20px 20px"><p>${e(r.work)}</p><p><b>${e(state)}</b>${review?.verified_by_name ? ' · Verified by ' + e(review.verified_by_name) : ''}</p>${review?.review_note ? `<p>${e(review.review_note)}</p>` : ''}${r.invoice_photo ? `<img tabindex="0" role="button" title="Click to view invoice" alt="Fuel invoice" style="max-width:72px;max-height:72px" src="data:${e(r.invoice_photo.type)};base64,${e(r.invoice_photo.data)}">` : '<small>Invoice photo missing</small>'}<div class="actions" style="margin-top:12px;flex-wrap:wrap">${can('approve:equipment_logs') && !self && !review?.bill_id ? `<button class="btn secondary" data-expense-action="verify:${r.kind}:${r.id}">Verify completion</button><button class="btn secondary" data-expense-action="return:${r.kind}:${r.id}">Return for clarification</button>` : ''}${mode === 'accounts' && can('create:bills') && review?.operational_status === 'Verified' && !review.bill_id ? `<button class="btn" data-expense-action="create:${r.kind}:${r.id}">Create draft purchase bill</button><button class="btn secondary" data-expense-action="link:${r.kind}:${r.id}">Link existing bill</button>` : ''}${bill ? `<button class="btn secondary" data-bill-view="${bill.id}">View bill ${e(bill.number)}</button>${bill.status === 'Draft' && can('post:bills') ? `<button class="btn" data-bill-post="${bill.id}">Review and post</button>` : ''}${bill.status === 'Posted' && Number(bill.outstanding) > 0 && can('create:payments') ? `<button class="btn" data-bill-pay="${bill.id}">Record payment</button>` : ''}<small>Settled ${cash(bill.settled)} · Outstanding ${cash(bill.outstanding)}</small>` : ''}</div>${!review?.bill_id ? '<p class="accounts-note">Verify the actual work and invoice before linking a bill. No payment has been recorded by this submission.</p>' : ''}</div></article>`;
+        const actions = [
+          can('approve:equipment_logs') && !self && !review?.bill_id
+            ? `<button type="button" class="btn secondary" data-expense-action="verify:${r.kind}:${e(r.id)}">Verify completion</button>
+                <button type="button" class="btn secondary" data-expense-action="return:${r.kind}:${e(r.id)}">Return for clarification</button>`
+            : '',
+          mode === 'accounts' &&
+          can('create:bills') &&
+          review?.operational_status === 'Verified' &&
+          !review.bill_id
+            ? `<button type="button" class="btn" data-expense-action="create:${r.kind}:${e(r.id)}">Create draft purchase bill</button>
+                <button type="button" class="btn secondary" data-expense-action="link:${r.kind}:${e(r.id)}">Link existing bill</button>`
+            : '',
+          bill
+            ? `<button type="button" class="btn secondary" data-bill-view="${e(bill.id)}">View bill ${e(bill.number)}</button>`
+            : '',
+          bill?.status === 'Draft' && can('post:bills')
+            ? `<button type="button" class="btn" data-bill-post="${e(bill.id)}">Review and post</button>`
+            : '',
+          bill?.status === 'Posted' && Number(bill.outstanding) > 0 && can('create:payments')
+            ? `<button type="button" class="btn" data-bill-pay="${e(bill.id)}">Record payment</button>`
+            : '',
+        ]
+          .join('')
+          .trim();
+        const project = projects.find((p) => p.id === r.project_id)?.name || 'Assigned project';
+        const expenseDate = shortDate(r.expense_date);
+        return `<article class="card expense-review-card">
+          <header class="expense-review-head">
+            <div>
+              <h2>${e(r.equipment_name || machine?.name || 'Equipment')} · ${r.kind === 'fuel' ? 'Fuel refill' : 'Maintenance'}</h2>
+              <ul class="expense-review-meta">
+                <li>${e(project)}</li>
+                ${expenseDate ? `<li><time datetime="${e(expenseDate)}">${e(expenseDate)}</time></li>` : ''}
+                ${r.receipt_reference ? `<li>Receipt ${e(r.receipt_reference)}</li>` : ''}
+              </ul>
+            </div>
+            <strong class="expense-review-amount">${r.value == null ? 'Amount missing' : cash(r.value)}</strong>
+          </header>
+          <div class="expense-review-body">
+            <div class="expense-review-details">
+              ${r.work ? `<p class="expense-review-work">${e(r.work)}</p>` : ''}
+              <div class="expense-review-verification">
+                <span class="expense-review-status" data-status="${e(state)}">${e(state)}</span>
+                ${review?.verified_by_name ? `<span>Verified by ${e(review.verified_by_name)}</span>` : ''}
+              </div>
+              ${review?.review_note ? `<p class="expense-review-note">${e(review.review_note)}</p>` : ''}
+            </div>
+            ${
+              r.invoice_photo
+                ? `<button type="button" class="expense-review-invoice" data-invoice-preview="${r.kind === 'fuel' ? 'Fuel invoice' : 'Maintenance invoice'}">
+              <img alt="" src="data:${e(r.invoice_photo.type)};base64,${e(r.invoice_photo.data)}">
+              <span>View invoice photo</span>
+            </button>`
+                : '<span class="expense-review-no-invoice">Invoice photo missing</span>'
+            }
+          </div>
+          ${
+            actions || bill
+              ? `<footer class="expense-review-footer">
+            ${actions ? `<div class="expense-review-actions">${actions}</div>` : ''}
+            ${bill ? `<p class="expense-review-balances">Settled <strong>${cash(bill.settled)}</strong> · Outstanding <strong>${cash(bill.outstanding)}</strong></p>` : ''}
+          </footer>`
+              : ''
+          }
+        </article>`;
       })
       .join('') ||
     '<div class="empty">No completed fuel or maintenance submissions to verify.</div>'
   }</div>`;
 }
-export function bindExpenseReview({ root = document, records, api, modal, close, refresh, toast }) {
+export function bindExpenseReview({
+  root = document,
+  records,
+  can,
+  api,
+  modal,
+  close,
+  refresh,
+  toast,
+}) {
   root.querySelectorAll('[data-expense-action]').forEach(
     (button) =>
       (button.onclick = () => {
@@ -86,14 +158,20 @@ export function bindExpenseReview({ root = document, records, api, modal, close,
         modal(
           `<form id="expense-review-form"><div class="modal-header"><h2>${labels[action]}</h2><button type="button" data-close>×</button></div><div class="form-grid">${
             action === 'create'
-              ? `<label class="field">Supplier<select name="party_id" required><option value="">Choose supplier</option>${(
-                  records.parties || []
-                )
-                  .filter((p) => ['Supplier', 'Other'].includes(p.type))
-                  .map((p) => `<option value="${e(p.id)}">${e(p.name)}</option>`)
-                  .join(
-                    '',
-                  )}</select></label><label class="field">Invoice number<input name="number" value="${e(source.receipt_reference)}" maxlength="80" required></label><p class="accounts-note wide">A draft bill uses the recorded total. Check the supplier, tax breakdown, and invoice before posting it. Payment is recorded separately.</p>`
+              ? `${partyPicker({
+                  name: 'party_id',
+                  label: 'Supplier',
+                  parties: (records.parties || []).filter((p) =>
+                    ['Supplier', 'Other'].includes(p.type),
+                  ),
+                  value: records.parties?.find(
+                    (party) =>
+                      party.type === 'Supplier' &&
+                      party.name.toLowerCase() === source.workshop?.trim().toLowerCase(),
+                  )?.id,
+                  canAdd: can?.('manage:parties'),
+                  addType: 'Supplier',
+                })}<label class="field">Invoice number<input name="number" value="${e(source.receipt_reference)}" maxlength="80" required></label><p class="accounts-note wide">A draft bill uses the recorded total. Check the supplier, tax breakdown, and invoice before posting it. Payment is recorded separately.</p>`
               : action === 'link'
                 ? `<label class="field wide">Purchase bill<select name="bill_id" required><option value="">Choose matching bill</option>${candidates.map((b) => `<option value="${e(b.id)}">${e(b.number)} · ${cash(b.total)} · ${e(b.status)}</option>`).join('')}</select><small>Only bills for the same project and exact invoice amount are listed.</small></label>`
                 : `<label class="field wide">${action === 'return' ? 'Reason / required correction' : 'Verification note'}<textarea name="note" maxlength="1000" rows="3" ${action === 'return' ? 'required' : ''}></textarea></label>`
@@ -101,6 +179,11 @@ export function bindExpenseReview({ root = document, records, api, modal, close,
         );
         document.querySelector('#cancel-expense-review').onclick = close;
         const form = document.querySelector('#expense-review-form');
+        bindPartyPickers(form, {
+          api,
+          parties: records.parties || [],
+          defaults: () => ({ name: source.workshop }),
+        });
         form.onsubmit = async (event) => {
           event.preventDefault();
           event.submitter.disabled = true;

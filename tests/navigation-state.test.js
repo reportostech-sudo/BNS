@@ -9,10 +9,14 @@ test('every workspace page round-trips through a reloadable route', () => {
     'Daily progress',
     'Tasks',
     'Approvals',
+    'Site advances',
     'Labour & attendance',
     'Materials',
     'Equipment',
+    'Vehicle monitoring',
     'Procurement',
+    'Purchase orders',
+    'Goods receipts',
     'Quality & inspections',
     'Safety & risks',
     'Site report builder',
@@ -27,6 +31,12 @@ test('every workspace page round-trips through a reloadable route', () => {
     'Profile',
   ])
     assert.deepEqual(readNavigationRoute(pageRoute(page)), { page, project: null });
+});
+
+test('procurement shortcuts have separate PO and receipt routes', () => {
+  assert.equal(pageRoute('Procurement'), '#procurement');
+  assert.equal(pageRoute('Purchase orders'), '#procurement/po');
+  assert.equal(pageRoute('Goods receipts'), '#procurement/receipt');
 });
 
 test('project routes retain project, nested section and period', () => {

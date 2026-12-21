@@ -306,7 +306,9 @@ export function createCostControl({ pool, memory, labour }) {
         'completed_date',
       ],
     ])
-      for (const r of (await get(table, project, db)).filter((r) => r.status === status)) {
+      for (const r of (await get(table, project, db)).filter(
+        (r) => r.status === status && !r.stock_movement_id,
+      )) {
         const review = reviews.find((v) => v.id === r.id && v.source_type === type.toLowerCase());
         add(
           type,

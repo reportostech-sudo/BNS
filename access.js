@@ -23,7 +23,8 @@ export const permissionLabels = {
   'approve:transfer_losses':
     'Independently approve or reject in-transit material losses at the source project',
   'record:material_use': 'Record issued material consumption and waste',
-  'manage:material_use': 'Review waste, reconcile legacy issues and correct site use records',
+  'manage:material_use':
+    'Review consumption, waste and returns, reconcile legacy issues and correct site use records',
   'record:stock_counts': 'Record physical material stock counts',
   'approve:stock_counts': 'Independently approve or reject physical stock reconciliations',
   'prepare:payroll': 'Prepare payroll batches from verified attendance',
@@ -72,6 +73,7 @@ export const permissionLabels = {
   'manage:accounting_periods': 'Close and reopen controlled accounting periods',
   'manage:tds': 'Record TDS deductions, deposits and filing references',
   'reconcile:bank': 'Import and reconcile bank statement transactions',
+  'manage:finance_instruments': 'Manage loans, letters of credit, guarantees and finance documents',
   'manage:fixed_assets': 'Register fixed assets and post periodic depreciation',
   'manage:accounting_adjustments': 'Prepare and post purchase or sales credit/debit notes',
   'create:projects': 'Create projects',
@@ -81,13 +83,18 @@ export const permissionLabels = {
   'create:attendance': 'Record labour attendance',
   'create:materials': 'Add material inventory',
   'create:equipment': 'Add equipment',
+  'access:head_office_equipment': 'Head Office equipment and fleet access',
+  'view:vehicle_monitoring': 'View GPS status and vehicle locations for assigned projects',
+  'manage:vehicle_trackers': 'Register, disable and replace vehicle tracker credentials',
   'request:equipment': 'Request a machine for planned site work',
   'allocate:equipment': 'Independently approve and allocate machines to site requests',
   'submit:equipment_logs': 'Submit work, meter and fuel logs for assigned equipment',
-  'approve:equipment_logs': 'Approve or reject equipment logs',
+  'approve:equipment_logs': 'Review equipment logs, fuel requests and maintenance requests',
   'view:expenses': 'View financial expenses',
   'create:expenses': 'Submit expenses',
   'approve:expenses': 'Approve / reject expenses',
+  'issue:site_advances': 'Record site advance disbursements and assign Head Office reviewers',
+  'approve:site_advances': 'Review site advance bills assigned to you',
   'create:tasks': 'Create and update tasks',
 };
 export const roleDefaults = {
@@ -136,6 +143,7 @@ export const roleDefaults = {
     'create:attendance',
     'create:materials',
     'create:equipment',
+    'view:vehicle_monitoring',
     'request:equipment',
     'allocate:equipment',
     'submit:equipment_logs',
@@ -221,6 +229,7 @@ export const roleDefaults = {
     'manage:accounting_periods',
     'manage:tds',
     'reconcile:bank',
+    'manage:finance_instruments',
     'manage:fixed_assets',
     'manage:accounting_adjustments',
     'view:expenses',
@@ -248,16 +257,33 @@ export const roleDefaults = {
   driver: ['submit:equipment_logs'],
   equipment_operator: ['submit:equipment_logs'],
 };
+export const isHeadOfficeAccountant = (user) =>
+  user.role === 'accountant' && user.head_office_accounts === true;
+
+export const hasCompanyAccountingScope = (user) =>
+  user.role === 'director' || isHeadOfficeAccountant(user);
+
+export const headOfficeAccountantDefaults = [...roleDefaults.accountant, 'approve:site_advances'];
+
 export function effectivePermissions(user) {
   return user.role === 'director'
     ? roleDefaults.director
     : Array.isArray(user.permissions)
       ? user.permissions
-      : roleDefaults[user.role] || [];
+      : isHeadOfficeAccountant(user)
+        ? headOfficeAccountantDefaults
+        : roleDefaults[user.role] || [];
 }
 export function can(user, permission) {
   return effectivePermissions(user).includes(permission);
 }
+export function equipmentAccessScope(user, scope) {
+  return scope !== null && can(user, 'access:head_office_equipment')
+    ? new Set([...scope, null])
+    : scope;
+}
+export const canMonitorSiteAdvances = (user) =>
+  can(user, 'issue:site_advances') || (isHeadOfficeAccountant(user) && can(user, 'view:commerce'));
 export function projectForUser(user, project) {
   const safe = { ...project };
   if (!can(user, 'view:project_values')) delete safe.budget;

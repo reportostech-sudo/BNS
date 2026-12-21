@@ -38,6 +38,80 @@ before(async () => {
   adminCookie = login.cookie;
 });
 after(() => child?.kill());
+
+test('project customers and payment plans follow timeline changes without posting transactions', async () => {
+  const [project, other] = (await req('data')).data.projects;
+  const projectLink = 'commerce/project-customers/' + project.id;
+  const link = await req(projectLink, 'PATCH', { party_id: null });
+  assert.equal(link.status, 200, JSON.stringify(link.data));
+  const partyId = link.data.party_id;
+  assert.equal((await req(projectLink, 'PATCH', { party_id: null })).data.party_id, partyId);
+  const stageBody = {
+    title: 'Payment milestone',
+    start_date: '2026-11-01',
+    end_date: '2026-11-15',
+    progress: 0,
+    weight: 1,
+  };
+  const stage = await req('timeline', 'POST', { ...stageBody, project_id: project.id });
+  const otherStage = await req('timeline', 'POST', { ...stageBody, project_id: other.id });
+  assert.equal(stage.status, 201, JSON.stringify(stage.data));
+  assert.equal(otherStage.status, 201, JSON.stringify(otherStage.data));
+  const endpoint = 'commerce/customer-payment-plans';
+  const input = {
+    project_id: project.id,
+    party_id: partyId,
+    description: 'Interim work payment',
+    trigger_type: 'Milestone',
+    milestone_id: stage.data.id,
+    offset_days: 5,
+    expected_amount: '25000.00',
+  };
+  assert.equal(
+    (await req(endpoint, 'POST', { ...input, milestone_id: otherStage.data.id })).status,
+    400,
+  );
+  assert.equal((await req(endpoint, 'POST', { ...input, party_id: other.id })).status, 409);
+  const plan = await req(endpoint, 'POST', input);
+  assert.equal(plan.status, 201, JSON.stringify(plan.data));
+  const readPlan = async () =>
+    (await req('commerce')).data.customer_payment_plans.find((row) => row.id === plan.data.id);
+  assert.equal((await readPlan()).target_date, '2026-11-20');
+  assert.equal((await readPlan()).estimated, true);
+  const moved = await req('timeline/' + stage.data.id, 'PATCH', {
+    action: 'reschedule',
+    start_date: '2026-11-05',
+    version: stage.data.version,
+  });
+  assert.equal(moved.status, 200, JSON.stringify(moved.data));
+  assert.equal((await readPlan()).target_date, '2026-11-24');
+  const completed = await req('timeline/' + stage.data.id, 'PATCH', {
+    action: 'progress',
+    progress: 100,
+    version: moved.data.version,
+  });
+  assert.equal(completed.status, 200, JSON.stringify(completed.data));
+  const expected = new Date(Date.parse(completed.data.actual_finish) + 5 * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+  assert.equal((await readPlan()).target_date, expected);
+  assert.equal((await readPlan()).estimated, false);
+  assert.equal(
+    (await req(endpoint + '/' + plan.data.id, 'PATCH', { ...input, status: 'Closed' })).status,
+    200,
+  );
+  assert.equal((await readPlan()).status, 'Closed');
+  const { bills, payments } = (await req('commerce')).data;
+  assert.equal(
+    bills.some((row) => row.party_id === partyId),
+    false,
+  );
+  assert.equal(
+    payments.some((row) => row.party_id === partyId),
+    false,
+  );
+});
+
 test('line rounding, discount and tax are calculated on server; invalid amounts rejected', () => {
   const b = calculateBill({
     lines: [{ description: 'Concrete', quantity: '1.005', unit: 'm³', rate: '1.00' }],
@@ -53,6 +127,15 @@ test('line rounding, discount and tax are calculated on server; invalid amounts 
   assert.equal(c.subtotal, '10000.00');
   assert.equal(c.tax, '1287.00');
   assert.equal(c.total, '11187.00');
+  const precise = calculateBill({
+    lines: [{ description: 'Aggregate', quantity: '1.125', unit: 'm³', rate: '10.005' }],
+    tax_rate: '13.125',
+  });
+  assert.equal(precise.lines[0].rate, '10.005');
+  assert.equal(precise.subtotal, '11.26');
+  assert.equal(precise.tax_rate, '13.125');
+  assert.equal(precise.tax, '1.48');
+  assert.equal(precise.total, '12.74');
   assert.throws(() => calculateBill({ lines: [], tax_rate: 0 }));
   assert.throws(() =>
     calculateBill({ lines: [{ description: 'Bad', quantity: '-1', unit: 'm', rate: '100' }] }),
@@ -506,9 +589,27 @@ test('accounts enforce permissions, assigned project scope and approval actions'
   await req('users', 'POST', supervisor);
   const s = await req('login', 'POST', { email: supervisor.email, password: supervisor.password });
   assert.equal((await req('commerce', 'GET', null, s.cookie)).status, 403);
+  const directory = await req('commerce/parties', 'GET', null, s.cookie);
+  assert.equal(directory.status, 200);
+  assert(directory.data.some((party) => party.type === 'Supplier'));
+  assert(directory.data.every((party) => !('pan' in party) && !('phone' in party)));
+  assert.equal(
+    (
+      await req(
+        'commerce/parties',
+        'POST',
+        {
+          name: 'Unauthorized supplier',
+          type: 'Supplier',
+        },
+        s.cookie,
+      )
+    ).status,
+    403,
+  );
 });
 
-test('supplier PAN rejects duplicate creates, updates and concurrent submissions while allowing blank PAN', async () => {
+test('PAN is unique across suppliers and customers on create and edit, including concurrent submissions', async () => {
   const first = await req('commerce/parties', 'POST', {
     name: 'PAN Unique Supplier',
     type: 'Supplier',
@@ -522,6 +623,32 @@ test('supplier PAN rejects duplicate creates, updates and concurrent submissions
   });
   assert.equal(duplicate.status, 409);
   assert.match(duplicate.data.error, /PAN/);
+  const customer = await req('commerce/parties', 'POST', {
+    name: 'PAN Customer',
+    type: 'Client',
+    pan: 'VAT-610273528',
+  });
+  assert.equal(customer.status, 201);
+  assert.equal(
+    (
+      await req('commerce/parties', 'POST', {
+        name: 'PAN Duplicate Cross-Type Supplier',
+        type: 'Supplier',
+        pan: ' vat-610 273528 ',
+      })
+    ).status,
+    409,
+  );
+  assert.equal(
+    (
+      await req('commerce/parties/' + customer.data.id, 'PATCH', {
+        name: 'PAN Customer',
+        type: 'Client',
+        pan: '610273528',
+      })
+    ).status,
+    409,
+  );
   const second = await req('commerce/parties', 'POST', {
     name: 'PAN Other Supplier',
     type: 'Supplier',
@@ -549,21 +676,21 @@ test('supplier PAN rejects duplicate creates, updates and concurrent submissions
     200,
   );
   const results = await Promise.all(
-    ['A', 'B'].map((label) =>
+    ['Supplier', 'Client'].map((type) =>
       req('commerce/parties', 'POST', {
-        name: 'Concurrent PAN Supplier ' + label,
-        type: 'Supplier',
+        name: 'Concurrent PAN ' + type,
+        type,
         pan: '610273530',
       }),
     ),
   );
   assert.deepEqual(results.map((r) => r.status).sort(), [201, 409]);
-  for (const label of ['A', 'B'])
+  for (const type of ['Supplier', 'Client'])
     assert.equal(
       (
         await req('commerce/parties', 'POST', {
-          name: 'Blank PAN Supplier ' + label,
-          type: 'Supplier',
+          name: 'Blank PAN ' + type,
+          type,
           pan: '',
         })
       ).status,
@@ -644,4 +771,209 @@ test('received PO queue excludes unreceived orders and follows invoice, verifica
     })[0].stage,
     'Awaiting invoice',
   );
+});
+
+test('named bank accounts post to their own ledger and reconcile split receipts with independent review', async () => {
+  const [site] = (await req('data')).data.projects;
+  const office = {
+    name: 'Treasury Reviewer',
+    email: 'treasury-reviewer@example.test',
+    password: 'Test-treasury-password-123!',
+    role: 'accountant',
+    head_office_accounts: true,
+    project_ids: [site.id],
+  };
+  assert.equal((await req('users', 'POST', office)).status, 201);
+  const reviewer = (await req('login', 'POST', { email: office.email, password: office.password }))
+    .cookie;
+  assert(reviewer);
+  const ledger = await req('commerce/accounts', 'POST', {
+    code: '1011',
+    name: 'Treasury test bank',
+    type: 'Asset',
+  });
+  assert.equal(ledger.status, 201, JSON.stringify(ledger.data));
+  const bank = await req('commerce/bank-accounts', 'POST', {
+    bank_name: 'Test Bank',
+    branch: 'Test branch',
+    nickname: 'Operating',
+    last_four: '0024',
+    ledger_account_id: ledger.data.id,
+  });
+  assert.equal(bank.status, 201, JSON.stringify(bank.data));
+  const numberPath = 'commerce/bank-accounts/' + bank.data.id;
+  assert.deepEqual((await req(numberPath)).data, { account_number: null });
+  assert.equal((await req(numberPath, 'PATCH', { account_number: 'bad0031' })).status, 400);
+  const savedNumber = await req(
+    numberPath,
+    'PATCH',
+    { account_number: '0012-3456 0031' },
+    reviewer,
+  );
+  assert.equal(savedNumber.status, 200);
+  assert.equal(savedNumber.data.last_four, '0031');
+  assert(!('account_number' in savedNumber.data));
+  assert.deepEqual((await req(numberPath, 'GET', null, reviewer)).data, {
+    account_number: '001234560031',
+  });
+  const customer = await req('commerce/parties', 'POST', {
+    name: 'Treasury test client',
+    type: 'Client',
+  });
+  assert.equal(customer.status, 201, JSON.stringify(customer.data));
+  const receipt = {
+    project_id: site.id,
+    party_id: customer.data.id,
+    direction: 'Received',
+    payment_date: '2027-01-02',
+    amount: '100.000',
+    method: 'Bank transfer',
+    reference: 'TREASURY-R1',
+  };
+  assert.equal((await req('commerce/payments', 'POST', receipt)).status, 400);
+  const payment = await req('commerce/payments', 'POST', {
+    ...receipt,
+    bank_account_id: bank.data.id,
+  });
+  assert.equal(payment.status, 201, JSON.stringify(payment.data));
+  const state = (await req('commerce')).data;
+  const voucher = state.journal_vouchers.find(
+    (row) => row.source_type === 'Payment' && row.source_id === payment.data.id,
+  );
+  const bankLine = state.journal_lines.find(
+    (line) => line.voucher_id === voucher.id && line.account_id === ledger.data.id,
+  );
+  assert(bankLine);
+  assert.equal(bankLine.debit, '100.00');
+
+  const importBody = {
+    bank_account_id: bank.data.id,
+    file: {
+      name: 'statement.csv',
+      data: Buffer.from(
+        'Date,Reference,Withdrawal,Deposit\n2027-01-03,001,0,40\n2027-01-04,002,0,60\n',
+      ).toString('base64'),
+    },
+    columns: {
+      statement_date: 'Date',
+      reference: 'Reference',
+      debit: 'Withdrawal',
+      credit: 'Deposit',
+    },
+  };
+  const preview = await req('commerce/bank-import', 'POST', { ...importBody, preview: true });
+  assert.equal(preview.status, 201, JSON.stringify(preview.data));
+  assert.deepEqual(
+    preview.data.records.map((line) => line.reference),
+    ['001', '002'],
+  );
+  assert.equal(
+    (await req('commerce')).data.bank_statement_lines.filter(
+      (line) => line.bank_account_id === bank.data.id,
+    ).length,
+    0,
+  );
+  assert.deepEqual((await req('commerce/bank-import', 'POST', importBody)).data, {
+    inserted: 2,
+    duplicates: 0,
+  });
+  assert.deepEqual((await req('commerce/bank-import', 'POST', importBody)).data, {
+    inserted: 0,
+    duplicates: 2,
+  });
+
+  const entries = (await req('commerce')).data.bank_statement_lines.filter(
+    (line) => line.bank_account_id === bank.data.id,
+  );
+  const match = (entry, value) =>
+    req('commerce/bank-transactions/' + entry.id, 'PATCH', {
+      allocations: [{ journal_line_id: bankLine.id, amount: value }],
+    });
+  assert.equal((await match(entries[0], '41.00')).status, 409);
+  assert.equal((await match(entries[0], '40.00')).status, 200);
+  assert.equal((await match(entries[1], '60.00')).status, 200);
+
+  const reconciliation = await req('commerce/bank-reconciliations', 'POST', {
+    bank_account_id: bank.data.id,
+    period_from: '2027-01-01',
+    period_to: '2027-01-31',
+    statement_opening: '0.00',
+    statement_closing: '100.00',
+  });
+  assert.equal(reconciliation.status, 201, JSON.stringify(reconciliation.data));
+  const reviewPath = 'commerce/bank-reconciliations/' + reconciliation.data.id;
+  assert.equal((await req(reviewPath, 'PATCH', { action: 'approve' })).status, 409);
+  assert.equal((await req(reviewPath, 'PATCH', { action: 'approve' }, reviewer)).status, 200);
+  assert.equal(
+    (await req('commerce/bank-transactions/' + entries[0].id, 'PATCH', { unmatch: true })).status,
+    409,
+  );
+  assert.equal(
+    (
+      await req('commerce/payments/' + payment.data.id, 'PATCH', {
+        status: 'Voided',
+        reason: 'Test void',
+      })
+    ).status,
+    409,
+  );
+  assert.deepEqual((await req('commerce/bank-import', 'POST', importBody)).data, {
+    inserted: 0,
+    duplicates: 2,
+  });
+
+  const scoped = await req('login', 'POST', {
+    email: 'accounts.manager@test.example',
+    password: 'Test-password-123!',
+  });
+  const scopedData = (await req('commerce', 'GET', null, scoped.cookie)).data;
+  assert(scopedData.bank_accounts.some((row) => row.id === bank.data.id));
+  assert(!scopedData.bank_accounts.some((row) => 'account_number' in row));
+  assert.equal((await req(numberPath, 'GET', null, scoped.cookie)).status, 403);
+  assert.equal(
+    (await req(numberPath, 'PATCH', { account_number: '12345678' }, scoped.cookie)).status,
+    403,
+  );
+  assert(!scopedData.bank_statement_lines.some((row) => row.bank_account_id === bank.data.id));
+  assert.equal(scopedData.bank_match_allocations.length, 0);
+});
+
+test('finance instruments track independent LC deadlines, revisions and in-app reminders', async () => {
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kathmandu' });
+  const input = {
+    project_id: 'head-office',
+    kind: 'Letter of credit',
+    bank_name: 'Test Bank',
+    reference: 'LC-001',
+    purpose: 'Equipment import',
+    currency: 'USD',
+    face_amount: '1000.00',
+    owner: 'Treasury Reviewer',
+    issued_on: today,
+    expires_on: today,
+    latest_shipment_on: today,
+    status: 'Active',
+    rule_set: 'UCP 600',
+  };
+  const created = await req('commerce/finance-instruments', 'POST', input);
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  assert.equal(created.data.terms.settlement_due_on, null);
+  const path = 'commerce/finance-instruments/' + created.data.id;
+  const amended = await req(path, 'PATCH', { ...input, revision: 1, note: 'Amendment received' });
+  assert.equal(amended.status, 200, JSON.stringify(amended.data));
+  assert.equal(amended.data.revision, 2);
+  assert.equal((await req(path, 'PATCH', { ...input, revision: 1 })).status, 409);
+  const revisions = (await req('commerce')).data.finance_instrument_revisions;
+  assert.deepEqual(
+    revisions.filter((row) => row.instrument_id === created.data.id).map((row) => row.revision),
+    [1, 2],
+  );
+  const attention = (await req('attention')).data;
+  assert(
+    attention.some(
+      (row) => row.kind === 'finance-deadline' && row.id.startsWith(created.data.id + ':'),
+    ),
+  );
+  assert.equal((await req(path, 'PATCH', { ...input, revision: 2, status: 'Closed' })).status, 200);
+  assert(!(await req('attention')).data.some((row) => row.id.startsWith(created.data.id + ':')));
 });

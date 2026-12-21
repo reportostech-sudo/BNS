@@ -38,6 +38,17 @@ const stockEffect = {
   'Adjustment +': 1,
   'Adjustment -': -1,
 };
+const isFuelStock = (material) =>
+  material.active !== false &&
+  String(material.category).toLowerCase() === 'fuel' &&
+  /^(l|ltr\.?|ltrs|litre[s]?|liter[s]?)$/i.test(String(material.unit).trim());
+const canFulfilStation = (user, request) =>
+  request.requested_by === user.id ||
+  can(user, 'create:equipment') ||
+  can(user, 'submit:equipment_logs');
+const canFulfilFuel = (user, request, allowed) =>
+  canFulfilStation(user, request) || (allowed(request.project_id) && can(user, 'create:materials'));
+const fuelStockLabel = (material) => material.name + ' · ' + material.store_location;
 export async function createSiteResources({ pool, memory, persistUsers = async () => {} }) {
   memory.material_transfer_corrections ??= [];
   memory.material_transfers ??= [];
@@ -218,6 +229,9 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
   }
   const projectOk = async (id, allowed, db) =>
     allowed(id) && (await rows('projects', db)).some((p) => p.id === id);
+  const equipmentLocation = (value) => (value === 'head-office' ? null : value);
+  const equipmentLocationOk = (id, allowed, db) =>
+    id === null ? allowed(null) : projectOk(id, allowed, db);
   function materialBalances(materials, transactions) {
     return materials.map((m) => {
       const opening = Number(m.opening_stock ?? m.stock ?? 0),
@@ -250,17 +264,26 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
   }
   async function data(user, allowed, db = pool) {
     const costAccess = can(user, 'view:resource_costs'),
-      fieldUser = ['driver', 'equipment_operator'].includes(user.role),
-      allTransactions = (await rows('material_transactions', db)).filter((r) =>
-        allowed(r.project_id),
-      ),
-      materials = fieldUser
-        ? []
-        : materialBalances(
-            (await rows('materials', db)).filter((r) => allowed(r.project_id)),
-            allTransactions,
-          );
+      canApproveRequest = (request) =>
+        request.status === 'Pending' &&
+        allowed(request.project_id) &&
+        can(user, 'approve:equipment_logs'),
+      fieldUser = ['driver', 'equipment_operator'].includes(user.role);
     const everyEquipment = await rows('equipment', db);
+    const fieldProjects = new Set(
+      fieldUser
+        ? everyEquipment.filter((e) => e.assigned_user_id === user.id).map((e) => e.project_id)
+        : [],
+    );
+    const stockScope = (project) => (fieldUser ? fieldProjects.has(project) : allowed(project));
+    const allTransactions = (await rows('material_transactions', db)).filter((r) =>
+      stockScope(r.project_id),
+    );
+    const stockItems = (await rows('materials', db)).filter((r) => stockScope(r.project_id));
+    const materials = fieldUser ? [] : materialBalances(stockItems, allTransactions);
+    const fuelStocks = fieldUser
+      ? materialBalances(stockItems.filter(isFuelStock), allTransactions)
+      : materials.filter(isFuelStock);
     let allEquipment = everyEquipment.filter((r) =>
       fieldUser ? r.assigned_user_id === user.id : allowed(r.project_id),
     );
@@ -273,6 +296,24 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
           meter_unit_snapshot:
             everyEquipment.find((e) => e.id === r.equipment_id)?.meter_unit || 'Hours',
         }));
+    const workIds = allLogs.filter((row) => row.work_hours != null).map((row) => row.id);
+    if (workIds.length) {
+      const billed = db
+        ? (
+            await db.query(
+              `SELECT log_id, status FROM bills CROSS JOIN LATERAL unnest(equipment_log_ids) AS work(log_id)
+           WHERE equipment_log_ids && $1::uuid[] AND log_id=ANY($1) AND status <> 'Voided'`,
+              [workIds],
+            )
+          ).rows
+        : (memory.bills || [])
+            .filter((bill) => bill.status !== 'Voided')
+            .flatMap((bill) =>
+              (bill.equipment_log_ids || []).map((log_id) => ({ log_id, status: bill.status })),
+            );
+      const statusByLog = new Map(billed.map(({ log_id, status }) => [log_id, status]));
+      for (const log of allLogs) log.work_bill_status = statusByLog.get(log.id) ?? null;
+    }
     const projectRows = await rows('projects', db);
     const transactions = fieldUser
         ? []
@@ -290,7 +331,9 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
             usage_mode: e.ownership === 'Rented' ? 'Hired in' : 'Company project',
             ...e,
             project_name:
-              projectRows.find((p) => p.id === e.project_id)?.name || 'Assigned project',
+              e.project_id === null
+                ? 'Head Office'
+                : projectRows.find((p) => p.id === e.project_id)?.name || 'Assigned project',
             hours: approved.reduce(
               (v, l) => Math.max(v, Number(l.closing_meter)),
               Number(e.hours || 0),
@@ -324,7 +367,9 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
         .filter((t) => allowed(t.from_project_id) || allowed(t.to_project_id))
         .filter((t) => !fieldUser || equipmentIds.has(t.equipment_id)),
       fuelRequests = (await rows('equipment_fuel_requests', db)).filter((r) =>
-        fieldUser ? equipmentIds.has(r.equipment_id) : allowed(r.project_id),
+        fieldUser
+          ? equipmentIds.has(r.equipment_id) || canApproveRequest(r)
+          : allowed(r.project_id),
       );
     const stockTransfers = can(user, 'create:materials')
         ? (await rows('material_transfers', db)).filter(
@@ -409,7 +454,10 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
       equipment_expense_reviews: ((await rows('equipment_expense_reviews', db)) || []).filter((r) =>
         allowed(r.project_id),
       ),
-      materials,
+      materials: materials.map((material) => ({
+        ...material,
+        is_fuel_stock: isFuelStock(material),
+      })),
       material_transactions: transactions,
       equipment,
       equipment_logs: logs,
@@ -424,10 +472,15 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
             can(user, 'allocate:equipment'),
         })),
       equipment_maintenance_requests: (await rows('equipment_maintenance_requests', db))
-        .filter((r) => (fieldUser ? equipmentIds.has(r.equipment_id) : allowed(r.project_id)))
+        .filter((r) =>
+          fieldUser
+            ? equipmentIds.has(r.equipment_id) || canApproveRequest(r)
+            : allowed(r.project_id),
+        )
         .map((r) => {
           const safe = {
             ...r,
+            can_approve: canApproveRequest(r),
             invoice_photo:
               typeof r.invoice_photo === 'string' ? JSON.parse(r.invoice_photo) : r.invoice_photo,
           };
@@ -443,8 +496,33 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
           return safe;
         }),
       equipment_fuel_requests: fuelRequests.map((r) => {
+        const machine = everyEquipment.find((e) => e.id === r.equipment_id);
+        const canFulfil = r.status === 'Approved' && canFulfilFuel(user, r, allowed);
+        const stockMovement = allTransactions.find((t) => t.id === r.stock_movement_id);
+        const stockItem =
+          stockMovement && stockItems.find((m) => m.id === stockMovement.material_id);
         const safe = {
           ...r,
+          can_approve: canApproveRequest(r),
+          can_fulfil: canFulfil,
+          can_fulfil_station: canFulfil && canFulfilStation(user, r),
+          ...(r.stock_movement_id
+            ? { stock_source: stockItem ? fuelStockLabel(stockItem) : 'Site drum' }
+            : {}),
+          ...(canFulfil &&
+          r.project_id != null &&
+          machine?.project_id === r.project_id &&
+          (allowed(r.project_id) || machine.assigned_user_id === user.id)
+            ? {
+                fuel_stock_options: fuelStocks
+                  .filter((m) => m.project_id === r.project_id)
+                  .map((m) => ({
+                    id: m.id,
+                    label: fuelStockLabel(m),
+                    stock: Number(m.stock.toFixed(6)),
+                  })),
+              }
+            : {}),
           invoice_photo:
             typeof r.invoice_photo === 'string' ? JSON.parse(r.invoice_photo) : r.invoice_photo,
         };
@@ -461,12 +539,81 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
         return safe;
       }),
       operators,
+      can_manage_office_equipment: allowed(null) && can(user, 'create:equipment'),
       can_view_cost: costAccess,
     };
   }
   await persist();
   return {
     data,
+    async vehicleFuel(user, scope, equipmentId, from, to) {
+      const projects = scope === null ? null : [...scope];
+      const scoped = (row) =>
+        row.equipment_id === equipmentId && (scope === null || scope.has(row.project_id));
+      const [requests, logs] = pool
+        ? await Promise.all([
+            pool
+              .query(
+                `SELECT id, request_date::text, status, purpose, destination, requested_quantity, approved_quantity,
+                    fulfilled_date::text, fulfilled_quantity, refill_amount, receipt_reference, stock_movement_id,
+                    requested_by, fulfilled_by, rejection_reason
+             FROM equipment_fuel_requests WHERE equipment_id=$1 AND
+               ($2::uuid[] IS NULL OR project_id=ANY($2) OR (project_id IS NULL AND array_position($2::uuid[], NULL) IS NOT NULL)) AND
+               (request_date BETWEEN $3 AND $4 OR fulfilled_date BETWEEN $3 AND $4)
+             ORDER BY COALESCE(equipment_fuel_requests.fulfilled_date, equipment_fuel_requests.request_date) DESC, id`,
+                [equipmentId, projects, from, to],
+              )
+              .then((result) => result.rows),
+            pool
+              .query(
+                `SELECT id, log_date::text, approval_status, fuel_quantity, fuel_cost, reference
+             FROM equipment_logs WHERE equipment_id=$1 AND
+               ($2::uuid[] IS NULL OR project_id=ANY($2) OR (project_id IS NULL AND array_position($2::uuid[], NULL) IS NOT NULL)) AND log_date BETWEEN $3 AND $4
+               AND (fuel_quantity > 0 OR fuel_cost > 0) ORDER BY log_date DESC, id`,
+                [equipmentId, projects, from, to],
+              )
+              .then((result) => result.rows),
+          ])
+        : [
+            memory.equipment_fuel_requests.filter(
+              (row) =>
+                scoped(row) &&
+                ((row.request_date >= from && row.request_date <= to) ||
+                  (row.fulfilled_date >= from && row.fulfilled_date <= to)),
+            ),
+            memory.equipment_logs.filter(
+              (row) =>
+                scoped(row) &&
+                row.log_date >= from &&
+                row.log_date <= to &&
+                (row.fuel_quantity > 0 || row.fuel_cost > 0),
+            ),
+          ];
+      const viewCosts = can(user, 'view:resource_costs');
+      const viewRefillCosts =
+        viewCosts || can(user, 'view:commerce') || can(user, 'approve:equipment_logs');
+      return {
+        requests: requests.map((row) => {
+          const { requested_by, fulfilled_by, refill_amount, invoice_photo, ...details } = row;
+          return {
+            ...details,
+            ...(viewRefillCosts || requested_by === user.id || fulfilled_by === user.id
+              ? { refill_amount }
+              : {}),
+          };
+        }),
+        logs: logs
+          .filter((row) => viewCosts || Number(row.fuel_quantity) > 0)
+          .map((row) => ({
+            id: row.id,
+            log_date: row.log_date,
+            approval_status: row.approval_status || 'Approved',
+            fuel_quantity: row.fuel_quantity,
+            reference: row.reference,
+            ...(viewCosts ? { fuel_cost: row.fuel_cost } : {}),
+          })),
+      };
+    },
     persistShared: persist,
     async handle({ path, method, body, user, allowed }) {
       if (method === 'GET' && path === '/api/site-resources') return data(user, allowed);
@@ -492,6 +639,7 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
             'equipment-logs',
             'equipment-requests',
             'equipment-fuel-requests',
+            'equipment-maintenance-requests',
             'stock-counts',
           ].includes(kind))
       )
@@ -537,7 +685,7 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
       )
         fail('Equipment log approval access denied', 403);
       return transaction(
-        internal === 'equipment_requests'
+        internal === 'equipment_requests' || (internal === 'equipment_fuel_requests' && id)
           ? id || body.project_id
           : body.equipment_id || body.material_id || body.project_id || id,
         async (db) => {
@@ -620,6 +768,27 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
                 version: Number(request.version) + 1,
               };
             if (body.status === 'Approved') {
+              if (db)
+                await db.query('SELECT id FROM equipment WHERE id=$1 FOR UPDATE', [
+                  body.equipment_id,
+                ]);
+              const overlap = (await rows('equipment_requests', db)).some(
+                (other) =>
+                  other.status === 'Approved' &&
+                  other.equipment_id === body.equipment_id &&
+                  other.required_from <= request.required_to &&
+                  other.required_to >= request.required_from,
+              );
+              const reserved =
+                db &&
+                (
+                  await db.query(
+                    "SELECT 1 FROM resource_reservations WHERE resource_type='Equipment' AND resource_id=$1 AND cancelled_at IS NULL AND starts_on-travel_days <= $2::date AND ends_on >= $3::date LIMIT 1",
+                    [body.equipment_id, request.required_to, request.required_from],
+                  )
+                ).rowCount;
+              if (overlap || reserved)
+                fail('This machine already has a booking during the requested dates', 409);
               const equipment = (await rows('equipment', db)).find(
                 (item) => item.id === body.equipment_id && allowed(item.project_id),
               );
@@ -892,8 +1061,13 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
           }
           if (internal === 'equipment') {
             const existing = id ? (await rows('equipment', db)).find((e) => e.id === id) : null,
-              projectId = body.project_id || existing?.project_id;
-            if (!(await projectOk(projectId, allowed, db))) fail('Project access denied', 403);
+              projectId = Object.hasOwn(body, 'project_id')
+                ? equipmentLocation(body.project_id)
+                : existing?.project_id;
+            if (id && (!existing || !allowed(existing.project_id)))
+              fail('Equipment not found', 404);
+            if (!(await equipmentLocationOk(projectId, allowed, db)))
+              fail('Equipment location access denied', 403);
             if (!['In-house', 'Rented'].includes(body.ownership))
               fail('Select equipment ownership');
             const assignedUserId = optional(body.assigned_user_id, 100) || null;
@@ -1077,19 +1251,19 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
               return row;
             }
             const request = (await rows('equipment_fuel_requests', db)).find((r) => r.id === id),
-              assigned =
-                request &&
-                (await rows('equipment', db)).find((e) => e.id === request.equipment_id)
-                  ?.assigned_user_id === user.id;
+              equipment =
+                request && (await rows('equipment', db)).find((e) => e.id === request.equipment_id),
+              assigned = equipment?.assigned_user_id === user.id;
             if (
               !request ||
               (!allowed(request.project_id) && request.requested_by !== user.id && !assigned)
             )
               fail('Fuel request not found', 404);
             if (['Approved', 'Rejected'].includes(body.status)) {
-              if (!can(user, 'approve:equipment_logs')) fail('Fuel approval access denied', 403);
-              if (request.requested_by === user.id)
-                fail('A requester cannot approve their own fuel request', 403);
+              if (!can(user, 'approve:equipment_logs') || !allowed(request.project_id))
+                fail('Fuel approval access denied', 403);
+              if (body.status === 'Rejected' && request.requested_by === user.id)
+                fail('A requester cannot reject their own fuel request', 403);
               if (request.status !== 'Pending')
                 fail('Only pending fuel requests can be reviewed', 409);
               const changes = {
@@ -1115,30 +1289,88 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
             }
             if (body.status === 'Fulfilled') {
               if (request.status !== 'Approved') fail('Fuel must be approved before refill', 409);
-              if (
-                request.requested_by !== user.id &&
-                !can(user, 'create:equipment') &&
-                !can(user, 'submit:equipment_logs')
-              )
+              if (!canFulfilFuel(user, request, allowed))
                 fail('Fuel fulfilment access denied', 403);
+              const stockId = body.fuel_stock_id;
+              if (!stockId && !canFulfilStation(user, request))
+                fail('Fuel station fulfilment access denied', 403);
               const quantity = number(body.fulfilled_quantity, 'actual refill quantity', 0.01);
               if (quantity > Number(request.approved_quantity))
                 fail('Actual refill cannot exceed the approved quantity', 409);
-              const invoice = validateFuelInvoice(body.invoice_photo),
-                amount =
-                  body.refill_amount == null || body.refill_amount === ''
-                    ? null
-                    : number(body.refill_amount, 'refill amount');
               const changes = {
                 status: 'Fulfilled',
-                refill_amount: amount,
-                invoice_photo: invoice ? JSON.stringify(invoice) : null,
                 fulfilled_quantity: quantity,
                 fulfilled_date: day(body.fulfilled_date),
-                receipt_reference: text(body.receipt_reference, 'fuel receipt reference', 100),
+                receipt_reference: text(
+                  body.receipt_reference,
+                  stockId ? 'site fuel slip reference' : 'fuel receipt reference',
+                  100,
+                ),
                 fulfilled_by: user.id,
                 fulfilled_by_name: user.name,
               };
+              let invoice = null;
+              if (stockId) {
+                if (body.invoice_photo || (body.refill_amount != null && body.refill_amount !== ''))
+                  fail('Site drum refills use a stock slip');
+                if (quantity !== Number(quantity.toFixed(2)))
+                  fail('Enter actual litres to two decimal places');
+                if (changes.fulfilled_date < request.request_date)
+                  fail('Refill date cannot precede the fuel request');
+                if (db && equipment)
+                  await db.query('SELECT id FROM equipment WHERE id=$1 FOR UPDATE', [equipment.id]);
+                const machine = (await rows('equipment', db)).find(
+                  (e) => e.id === request.equipment_id,
+                );
+                if (
+                  request.project_id == null ||
+                  machine?.project_id !== request.project_id ||
+                  (!allowed(request.project_id) && machine.assigned_user_id !== user.id)
+                )
+                  fail('The machine and fuel drum must be at the request project', 409);
+                const stock = (await rows('materials', db)).find(
+                  (m) => m.id === stockId && m.project_id === request.project_id && isFuelStock(m),
+                );
+                if (!stock)
+                  fail('Choose a Fuel stock item measured in litres at this project', 404);
+                if (db)
+                  await db.query('SELECT id FROM materials WHERE id=$1 FOR UPDATE', [stock.id]);
+                const transactions = await rows('material_transactions', db);
+                const current = Number(materialBalances([stock], transactions)[0].stock.toFixed(6));
+                if (quantity > current) fail('Insufficient fuel in the selected drum', 409);
+                const movement = {
+                  id: randomUUID(),
+                  project_id: request.project_id,
+                  material_id: stock.id,
+                  transaction_date: changes.fulfilled_date,
+                  type: 'Issue',
+                  quantity,
+                  unit_rate: 0,
+                  reference: 'FUEL-' + request.id,
+                  party: machine.name,
+                  destination: machine.registration || '',
+                  remarks: 'Site drum refill · ' + changes.receipt_reference,
+                  created_by: user.id,
+                  created_by_name: user.name,
+                  created_at: new Date().toISOString(),
+                };
+                await insert('material_transactions', movement, db);
+                await patch(
+                  'materials',
+                  stock.id,
+                  { stock: Number((current - quantity).toFixed(6)) },
+                  db,
+                );
+                changes.stock_movement_id = movement.id;
+              } else {
+                invoice = validateFuelInvoice(body.invoice_photo);
+                if (!invoice) fail('Upload a fuel bill or payment receipt to record the refill');
+                changes.refill_amount =
+                  body.refill_amount == null || body.refill_amount === ''
+                    ? null
+                    : number(body.refill_amount, 'refill amount');
+                changes.invoice_photo = JSON.stringify(invoice);
+              }
               await patch('equipment_fuel_requests', id, changes, db);
               return { ...request, ...changes, invoice_photo: invoice };
             }
@@ -1147,10 +1379,10 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
           if (internal === 'equipment_transfers') {
             const equipment = (await rows('equipment', db)).find((e) => e.id === body.equipment_id);
             if (!equipment || !allowed(equipment.project_id)) fail('Equipment not found', 404);
-            const toProject = body.to_project_id;
-            if (!(await projectOk(toProject, allowed, db)))
-              fail('Destination project access denied', 403);
-            if (toProject === equipment.project_id) fail('Select a different destination project');
+            const toProject = equipmentLocation(body.to_project_id);
+            if (!(await equipmentLocationOk(toProject, allowed, db)))
+              fail('Destination location access denied', 403);
+            if (toProject === equipment.project_id) fail('Select a different destination');
             const assignedUserId = optional(body.to_assigned_user_id, 100) || null;
             if (assignedUserId) {
               const assigned = (await rows('users', db)).find(
@@ -1271,6 +1503,25 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
           )
             fail('An equipment log with this reference already exists', 409);
           if (closing < opening) fail('Closing meter cannot be below opening meter');
+          const workPurpose = body.work_purpose ?? 'Unclassified';
+          if (
+            !['Unclassified', 'Company work', 'Travel', 'Client work', 'Supplier work'].includes(
+              workPurpose,
+            )
+          )
+            fail('Choose a valid work purpose.');
+          let workHours = null;
+          if (['Client work', 'Supplier work'].includes(workPurpose)) {
+            if (equipment.project_id === null)
+              fail('Choose Company work or Travel for Head Office operations.');
+            if (body.status !== 'Working' || equipment.meter_unit !== 'Hours')
+              fail('Billable equipment work requires a Working log and an hour meter.');
+            if (!/^\d{1,7}(\.\d{1,3})?$/.test(String(body.work_hours ?? '')))
+              fail('Enter site work hours with up to three decimal places.');
+            workHours = Number(body.work_hours);
+            if (workHours <= 0 || workHours - (closing - opening) > 0.00000001)
+              fail('Site work hours must be positive and within the recorded meter usage.');
+          }
           const previous = equipmentLogs
             .filter(
               (l) =>
@@ -1318,6 +1569,8 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
                 150,
               ),
               work_description: optional(body.work_description),
+              work_purpose: workPurpose,
+              work_hours: workHours,
               reference,
               approval_status: 'Pending',
               reviewed_by: null,

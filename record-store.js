@@ -26,11 +26,18 @@ function day(value) {
   return value;
 }
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+const fundingTotals = [
+  ['advance_pending', 'site_advance', 'Pending', false],
+  ['advance_paid', 'site_advance', 'Approved', true],
+  ['office_pending', 'head_office', 'Pending', false],
+  ['office_to_pay', 'head_office', 'Approved', false],
+  ['office_paid', 'head_office', 'Approved', true],
+];
 
 export function createRecordStore({ pool, memory }) {
   function filter(
     table,
-    { scope = null, includeUnassigned = false, projectId, from, to, search } = {},
+    { scope = null, includeUnassigned = false, projectId, recordId, from, to, search } = {},
   ) {
     const definition = definitions[table];
     if (!definition) fail('Unsupported register');
@@ -46,9 +53,16 @@ export function createRecordStore({ pool, memory }) {
         `(${project}=ANY(${bind(ids)}::uuid[])${includeUnassigned ? ` OR ${project} IS NULL` : ''})`,
       );
     }
-    if (projectId) {
+    const officeOnly = table === 'expenses' && projectId === 'head-office';
+    if (officeOnly) {
+      conditions.push(`${project} IS NULL`);
+    } else if (projectId) {
       if (pool && !uuid.test(projectId)) fail('Invalid project filter');
       conditions.push(`${project}=${bind(projectId)}`);
+    }
+    if (recordId) {
+      if (!uuid.test(recordId)) fail('Invalid record filter');
+      conditions.push(`id=${bind(recordId)}`);
     }
     from = day(from);
     to = day(to);
@@ -74,7 +88,8 @@ export function createRecordStore({ pool, memory }) {
     }
     const predicate = (row) =>
       (scope === null || scope.has(row[project]) || (includeUnassigned && row[project] == null)) &&
-      (!projectId || row[project] === projectId) &&
+      (!projectId || (officeOnly ? row[project] === null : row[project] === projectId)) &&
+      (!recordId || row.id === recordId) &&
       (!from || String(row[definition.date]).slice(0, 10) >= from) &&
       (!to || String(row[definition.date]).slice(0, 10) <= to) &&
       (!search ||
@@ -112,14 +127,57 @@ export function createRecordStore({ pool, memory }) {
         const rows = (memory[table] || [])
           .filter(predicate)
           .sort((a, b) => String(a.id).localeCompare(String(b.id)));
-        return { records: rows.slice(offset, offset + limit), total: rows.length, limit, offset };
+        const funding_totals =
+          table === 'expenses'
+            ? Object.fromEntries(
+                fundingTotals.map(([key, source, status, paid]) => [
+                  key,
+                  rows.reduce(
+                    (sum, row) =>
+                      row.funding_source === source &&
+                      row.status === status &&
+                      Boolean(row.paid_on) === paid
+                        ? sum + Math.round(Number(row.amount) * 100)
+                        : sum,
+                    0,
+                  ) / 100,
+                ]),
+              )
+            : undefined;
+        return {
+          records: rows.slice(offset, offset + limit),
+          total: rows.length,
+          limit,
+          offset,
+          funding_totals,
+        };
       }
-      const count = await pool.query(`SELECT count(*) AS total FROM ${table}${where}`, params);
+      const totalsColumns =
+        table === 'expenses'
+          ? fundingTotals
+              .map(
+                ([key, source, status, paid]) =>
+                  `, COALESCE(SUM(amount) FILTER (WHERE funding_source='${source}' AND status='${status}' AND paid_on IS ${paid ? 'NOT ' : ''}NULL), 0) AS ${key}`,
+              )
+              .join('')
+          : '';
+      const {
+        rows: [{ total, ...funding_totals }],
+      } = await pool.query(
+        `SELECT count(*) AS total${totalsColumns} FROM ${table}${where}`,
+        params,
+      );
       const rows = await pool.query(
         `SELECT * FROM ${table}${where} ORDER BY id LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
         [...params, limit, offset],
       );
-      return { records: rows.rows, total: Number(count.rows[0].total), limit, offset };
+      return {
+        records: rows.rows,
+        total: Number(total),
+        limit,
+        offset,
+        ...(table === 'expenses' ? { funding_totals } : {}),
+      };
     },
   };
 }

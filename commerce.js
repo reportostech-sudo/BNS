@@ -1,7 +1,8 @@
+import { createTreasury, lockTreasury, treasuryTables } from './treasury.js';
 import { reviewEquipmentExpense } from './equipment-expense-review.js';
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
-import { can } from './access.js';
+import { can, hasCompanyAccountingScope } from './access.js';
 const fail = (message, status = 400) => {
   throw Object.assign(Error(message), { status });
 };
@@ -21,11 +22,23 @@ const day = (v, label) => {
 };
 export function cents(value, label = 'amount') {
   const s = String(value ?? '');
-  if (!/^\d{1,11}(\.\d{1,2})?$/.test(s))
+  if (!/^\d{1,11}(?:\.\d{1,2}0?)?$/.test(s))
     fail('Enter a non-negative ' + label + ' with up to 2 decimal places');
   return Math.round(Number(s) * 100);
 }
 const amount = (n) => (n / 100).toFixed(2);
+const thousandths = (value, label) => {
+  const input = String(value ?? '');
+  if (!/^\d{1,11}(\.\d{1,3})?$/.test(input))
+    fail('Enter a non-negative ' + label + ' with up to 3 decimal places');
+  const [whole, fraction = ''] = input.split('.');
+  return Number(whole) * 1000 + Number(fraction.padEnd(3, '0'));
+};
+const rateText = (scaled) => (scaled / 1000).toFixed(scaled % 10 ? 3 : 2);
+function applyPercentage(centsValue, scaledPercent) {
+  return Number((BigInt(centsValue) * BigInt(scaledPercent) + 50000n) / 100000n);
+}
+
 export function calculateBill(body) {
   if (!Array.isArray(body.lines) || body.lines.length < 1 || body.lines.length > 100)
     fail('A bill needs 1–100 line items');
@@ -35,21 +48,20 @@ export function calculateBill(body) {
       q = String(l.quantity ?? '');
     if (!/^\d{1,7}(\.\d{1,3})?$/.test(q) || Number(q) <= 0)
       fail('Quantity must be positive with at most 3 decimal places');
-    const rate = cents(l.rate, 'unit rate');
-    const [whole, fraction = ''] = q.split('.');
-    const scaled = BigInt(whole) * 1000n + BigInt(fraction.padEnd(3, '0'));
-    const total = Number((scaled * BigInt(rate) + 500n) / 1000n);
+    const rate = thousandths(l.rate, 'unit rate');
+    const scaled = BigInt(thousandths(q, 'quantity'));
+    const total = Number((scaled * BigInt(rate) + 5000n) / 10000n);
     if (!Number.isSafeInteger(total) || total > 9999999999999)
       fail('Line amount exceeds supported limit');
-    return { description, unit, quantity: q, rate: amount(rate), total: amount(total) };
+    return { description, unit, quantity: q, rate: rateText(rate), total: amount(total) };
   });
   const subtotal = lines.reduce((s, l) => s + cents(l.total), 0),
     discount = cents(body.discount ?? '0', 'discount'),
-    rate = cents(body.tax_rate ?? '0', 'tax rate');
+    rate = thousandths(body.tax_rate ?? '0', 'tax rate');
   if (!Number.isSafeInteger(subtotal)) fail('Bill amount exceeds supported limit');
-  if (rate > 10000) fail('Tax rate must be between 0 and 100');
+  if (rate > 100000) fail('Tax rate must be between 0 and 100');
   if (discount > subtotal) fail('Discount cannot exceed subtotal');
-  const tax = Number((BigInt(subtotal - discount) * BigInt(rate) + 5000n) / 10000n),
+  const tax = applyPercentage(subtotal - discount, rate),
     total = subtotal - discount + tax;
   if (total <= 0 || total > 9999999999999)
     fail('Bill total must be positive and within supported limit');
@@ -57,7 +69,7 @@ export function calculateBill(body) {
     lines,
     subtotal: amount(subtotal),
     discount: amount(discount),
-    tax_rate: amount(rate),
+    tax_rate: rateText(rate),
     tax: amount(tax),
     total: amount(total),
   };
@@ -162,11 +174,13 @@ function taxDetails(body, type, calculated) {
     fail('Import VAT classifications are only available for purchase bills');
   if (type === 'Sale' && vat_category.startsWith('Capital'))
     fail('Capital purchase classifications are only available for purchase bills');
-  const claim = type === 'Purchase' ? Number(body.input_tax_claimable ?? 0) : 0;
-  if (!Number.isFinite(claim) || claim < 0 || claim > 100)
-    fail('Input VAT claim percentage must be between 0 and 100');
+  const claim =
+    type === 'Purchase'
+      ? thousandths(body.input_tax_claimable ?? 0, 'input VAT claim percentage')
+      : 0;
+  if (claim > 100000) fail('Input VAT claim percentage must be between 0 and 100');
   if (!taxable && claim !== 0) fail('Only taxable purchases can claim input VAT');
-  return { vat_category, input_tax_claimable: claim };
+  return { vat_category, input_tax_claimable: claim / 1000 };
 }
 export function summarizeCommerce({ parties, bills, payments, allocations }) {
   const sums = new Map();
@@ -326,12 +340,15 @@ export async function createCommerce({ pool, memory }) {
     'payments',
     'payment_allocations',
     'equipment_expense_reviews',
+    'project_customer_links',
+    'customer_payment_plans',
     'ledger_accounts',
     'journal_vouchers',
     'journal_lines',
     'accounting_periods',
     'tds_entries',
     'bank_statement_lines',
+    ...treasuryTables,
     'fixed_assets',
     'asset_depreciation',
     'accounting_adjustments',
@@ -363,12 +380,15 @@ export async function createCommerce({ pool, memory }) {
         'payments',
         'payment_allocations',
         'equipment_expense_reviews',
+        'project_customer_links',
+        'customer_payment_plans',
         'ledger_accounts',
         'journal_vouchers',
         'journal_lines',
         'accounting_periods',
         'tds_entries',
         'bank_statement_lines',
+        ...treasuryTables,
         'fixed_assets',
         'asset_depreciation',
         'accounting_adjustments',
@@ -388,12 +408,15 @@ export async function createCommerce({ pool, memory }) {
         'payments',
         'payment_allocations',
         'equipment_expense_reviews',
+        'project_customer_links',
+        'customer_payment_plans',
         'ledger_accounts',
         'journal_vouchers',
         'journal_lines',
         'accounting_periods',
         'tds_entries',
         'bank_statement_lines',
+        ...treasuryTables,
         'fixed_assets',
         'asset_depreciation',
         'accounting_adjustments',
@@ -425,7 +448,7 @@ export async function createCommerce({ pool, memory }) {
       const keys = Object.keys(changes);
       await db.query(
         `UPDATE ${table} SET ${keys.map((k, i) => k + '=$' + (i + 1)).join(',')} WHERE id=$${keys.length + 1}`,
-        [...Object.values(changes), id],
+        [...keys.map((key) => (key === 'lines' ? JSON.stringify(changes[key]) : changes[key])), id],
       );
     } else
       Object.assign(
@@ -464,12 +487,15 @@ export async function createCommerce({ pool, memory }) {
           'payments',
           'payment_allocations',
           'equipment_expense_reviews',
+          'project_customer_links',
+          'customer_payment_plans',
           'ledger_accounts',
           'journal_vouchers',
           'journal_lines',
           'accounting_periods',
           'tds_entries',
           'bank_statement_lines',
+          ...treasuryTables,
           'fixed_assets',
           'asset_depreciation',
           'accounting_adjustments',
@@ -487,6 +513,66 @@ export async function createCommerce({ pool, memory }) {
     } finally {
       release();
     }
+  }
+
+  async function equipmentWorkLine(db, ids, project, type, party, rate) {
+    const logs = db
+      ? (
+          await db.query(
+            `SELECT l.*, l.log_date::text AS service_date, e.registration, e.name FROM equipment_logs l
+         JOIN equipment e ON e.id=l.equipment_id WHERE l.id=ANY($1::uuid[]) AND l.project_id=$2
+         ORDER BY l.id FOR UPDATE OF l`,
+            [ids, project],
+          )
+        ).rows
+      : (memory.equipment_logs || [])
+          .filter((row) => ids.includes(row.id))
+          .map((row) => {
+            const equipment = (memory.equipment || []).find((item) => item.id === row.equipment_id);
+            return { ...row, name: equipment?.name, registration: equipment?.registration };
+          });
+    const purpose = type === 'Sale' ? 'Client work' : 'Supplier work';
+    const partyTypes = type === 'Sale' ? ['Client'] : ['Supplier', 'Client'];
+    if (!partyTypes.includes(party.type))
+      fail('Choose the client or equipment supplier for this bill.');
+    if (
+      logs.length !== ids.length ||
+      logs.some(
+        (row) =>
+          row.project_id !== project ||
+          row.equipment_id !== logs[0].equipment_id ||
+          row.approval_status !== 'Approved' ||
+          row.status !== 'Working' ||
+          row.work_purpose !== purpose ||
+          Number(row.work_hours) <= 0,
+      )
+    )
+      fail('Select approved on-site work for one vehicle, project and billing direction.', 409);
+    const alreadyBilled = db
+      ? (
+          await db.query(
+            `SELECT 1 FROM bills WHERE status <> 'Voided' AND equipment_log_ids && $1::uuid[] LIMIT 1`,
+            [ids],
+          )
+        ).rowCount
+      : memory.bills.some(
+          (bill) =>
+            bill.status !== 'Voided' && bill.equipment_log_ids?.some((id) => ids.includes(id)),
+        );
+    if (alreadyBilled) fail('One or more work logs are already on a draft or posted bill.', 409);
+    const hours = logs.reduce((sum, row) => sum + Math.round(Number(row.work_hours) * 1000), 0);
+    const dates = logs.map((row) => row.service_date || String(row.log_date).slice(0, 10)).sort();
+    const machine = logs[0];
+    return {
+      description:
+        `${machine.name} · ${machine.registration} · On-site work · ${dates[0]} to ${dates.at(-1)}`.slice(
+          0,
+          300,
+        ),
+      quantity: (hours / 1000).toFixed(3),
+      unit: 'hr',
+      rate,
+    };
   }
   async function audit(db, user, action, entity, id) {
     if (db)
@@ -539,7 +625,7 @@ export async function createCommerce({ pool, memory }) {
           {
             id: randomUUID(),
             voucher_id: voucher.id,
-            account_id: accountId(line.account),
+            account_id: line.account_id || accountId(line.account),
             party_id: details.party_id || null,
             memo: line.memo || details.description,
             debit: amount(line.debit || 0),
@@ -577,7 +663,7 @@ export async function createCommerce({ pool, memory }) {
     );
     if (closed) fail(`Accounting period ${closed.name} is closed`, 409);
   }
-  async function data(allowed, db = pool) {
+  async function data(allowed, db = pool, canReadBankStatements = false) {
     const bills = (await rows('bills', db)).filter((b) => allowed(b.project_id)),
       payments = (await rows('payments', db)).filter((p) => allowed(p.project_id)),
       ids = new Set(payments.map((p) => p.id)),
@@ -589,6 +675,9 @@ export async function createCommerce({ pool, memory }) {
       });
     summary.equipment_expense_reviews = (await rows('equipment_expense_reviews', db)).filter((r) =>
       allowed(r.project_id),
+    );
+    const movements = (await rows('material_transactions', db)).filter(
+      (movement) => movement.type === 'Receipt' && allowed(movement.project_id),
     );
     summary.purchase_orders = (await rows('purchase_orders', db)).filter((o) =>
       allowed(o.project_id),
@@ -602,6 +691,30 @@ export async function createCommerce({ pool, memory }) {
       bills: summary.bills,
       requests: (await rows('procurement_requests', db)).filter((r) => allowed(r.project_id)),
     });
+    const grnMovements = new Set(
+      summary.goods_receipts
+        .filter((receipt) => Number(receipt.accepted_quantity) > 0)
+        .map((receipt) =>
+          JSON.stringify([receipt.project_id, receipt.material_id, 'GRN:' + receipt.grn_no]),
+        ),
+    );
+    const materials = new Map((await rows('materials', db)).map((item) => [item.id, item]));
+    summary.site_material_receipts = movements
+      .filter(
+        (movement) =>
+          !grnMovements.has(
+            JSON.stringify([movement.project_id, movement.material_id, movement.reference]),
+          ),
+      )
+      .map((movement) => {
+        const material = materials.get(movement.material_id);
+        return {
+          ...movement,
+          material_name: material?.name || 'Material',
+          unit: material?.unit || '',
+        };
+      })
+      .sort((a, b) => String(b.transaction_date).localeCompare(String(a.transaction_date)));
     summary.ledger_accounts = (await rows('ledger_accounts', db)).filter(
       (account) => account.active,
     );
@@ -617,7 +730,7 @@ export async function createCommerce({ pool, memory }) {
       allowed(entry.project_id),
     );
     summary.bank_statement_lines = (await rows('bank_statement_lines', db)).filter((line) =>
-      allowed(line.project_id),
+      line.bank_account_id ? canReadBankStatements : allowed(line.project_id),
     );
     summary.fixed_assets = (await rows('fixed_assets', db)).filter((asset) =>
       allowed(asset.project_id),
@@ -630,6 +743,209 @@ export async function createCommerce({ pool, memory }) {
     );
     return summary;
   }
+
+  async function customerWorkspace(allowed, user) {
+    const canViewCertificates =
+      can(user, 'prepare:client_certificates') || can(user, 'approve:client_certificates');
+    const [projects, links, milestones, plans, certificates] = await Promise.all([
+      rows('projects'),
+      rows('project_customer_links'),
+      rows('project_milestones'),
+      rows('customer_payment_plans'),
+      canViewCertificates ? rows('client_progress_certificates') : [],
+    ]);
+    const customersByProject = new Map(links.map((link) => [link.project_id, link.party_id]));
+    const projectRows = projects
+      .filter((project) => allowed(project.id))
+      .map((project) => ({
+        id: project.id,
+        name: project.name,
+        client: project.client,
+        end_date: project.end_date,
+        party_id: customersByProject.get(project.id) ?? null,
+      }));
+    const projectById = new Map(projectRows.map((project) => [project.id, project]));
+    const stageRows = milestones
+      .filter((milestone) => projectById.has(milestone.project_id))
+      .map(({ id, project_id, title, end_date, actual_finish }) => ({
+        id,
+        project_id,
+        title,
+        end_date,
+        actual_finish,
+      }));
+    const stageById = new Map(stageRows.map((stage) => [stage.id, stage]));
+    return {
+      customer_projects: projectRows,
+      customer_milestones: stageRows,
+      customer_certificates: certificates
+        .filter((certificate) => projectById.has(certificate.project_id))
+        .map(
+          ({
+            id,
+            project_id,
+            certificate_no,
+            period_to,
+            net_receivable,
+            advance_recovery,
+            status,
+          }) => ({
+            id,
+            project_id,
+            certificate_no,
+            period_to,
+            net_receivable,
+            advance_recovery,
+            status,
+          }),
+        ),
+      customer_payment_plans: plans
+        .filter((plan) => projectById.has(plan.project_id))
+        .map((plan) => {
+          const stage = stageById.get(plan.milestone_id);
+          const base =
+            plan.fixed_date ??
+            (plan.trigger_type === 'Project finish'
+              ? projectById.get(plan.project_id).end_date
+              : stage?.actual_finish || stage?.end_date);
+          const timestamp = Date.parse(base);
+          return {
+            ...plan,
+            target_date: Number.isFinite(timestamp)
+              ? new Date(timestamp + plan.offset_days * 86_400_000).toISOString().split('T')[0]
+              : null,
+            estimated: plan.trigger_type !== 'Date' && !stage?.actual_finish,
+          };
+        }),
+    };
+  }
+
+  async function lockCustomerProject(id, allowed, db) {
+    if (!id || !allowed(id)) fail('Project access denied', 403);
+    const project = db
+      ? (await db.query('SELECT id, client FROM projects WHERE id=$1 FOR UPDATE', [id])).rows[0]
+      : memory.projects.find((row) => row.id === id);
+    if (!project) fail('Project not found', 404);
+    return project;
+  }
+
+  function linkProjectCustomer(id, body, user, allowed) {
+    if (!can(user, 'manage:parties')) fail('Customer management access required', 403);
+    return transaction(null, async (db) => {
+      const project = await lockCustomerProject(id, allowed, db);
+      const link = (await rows('project_customer_links', db)).find((row) => row.project_id === id);
+      if (db)
+        await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['supplier-pan-uniqueness']);
+      const parties = await rows('parties', db);
+      let customer;
+      if (body.party_id) {
+        customer = parties.find((party) => party.id === body.party_id);
+        if (customer?.type !== 'Client') fail('Select an existing customer');
+      } else {
+        const name = str(body.customer_name ?? project.client, 'project customer name');
+        customer = parties.find((party) => party.name.trim().toLowerCase() === name.toLowerCase());
+        if (customer && customer.type !== 'Client')
+          fail(
+            'This name is already used by another party type. Choose an existing customer or enter a different name.',
+            409,
+          );
+        if (!customer) {
+          customer = {
+            id: randomUUID(),
+            name,
+            type: 'Client',
+            pan: '',
+            phone: '',
+            email: '',
+            address: '',
+            created_by: user.id,
+          };
+          await insert('parties', customer, db);
+          await audit(db, user, 'create_party', 'parties', customer.id);
+        }
+      }
+      const linkId = link?.id || randomUUID();
+      if (link) await patch('project_customer_links', linkId, { party_id: customer.id }, db);
+      else
+        await insert(
+          'project_customer_links',
+          { id: linkId, project_id: id, party_id: customer.id, created_by: user.id },
+          db,
+        );
+      await audit(db, user, 'link_project_customer', 'project_customer_links', linkId);
+      return { party_id: customer.id };
+    });
+  }
+
+  function saveCustomerPaymentPlan(id, body, user, allowed) {
+    if (!can(user, 'create:bills')) fail('Customer payment planning access required', 403);
+    const trigger = body.trigger_type;
+    if (!['Date', 'Project finish', 'Milestone'].includes(trigger))
+      fail('Choose a payment trigger');
+    const offset = trigger === 'Date' ? 0 : Number(body.offset_days || 0);
+    if (!Number.isInteger(offset) || offset < 0 || offset > 3650)
+      fail('Enter a whole number of days from 0 to 3650');
+    const expected =
+      body.expected_amount == null || body.expected_amount === ''
+        ? null
+        : cents(body.expected_amount, 'expected payment amount');
+    if (expected === 0) fail('Expected payment amount must be greater than zero');
+    const status = body.status || 'Planned';
+    if (!['Planned', 'Closed', 'Cancelled'].includes(status)) fail('Choose a valid plan status');
+    const values = {
+      description: str(body.description, 'payment description'),
+      trigger_type: trigger,
+      fixed_date: trigger === 'Date' ? day(body.fixed_date, 'payment date') : null,
+      milestone_id: trigger === 'Milestone' ? str(body.milestone_id, 'milestone') : null,
+      offset_days: offset,
+      expected_amount: expected === null ? null : amount(expected),
+      status,
+      updated_at: new Date().toISOString(),
+    };
+    return transaction(null, async (db) => {
+      const plan = id && (await rows('customer_payment_plans', db)).find((row) => row.id === id);
+      if (id && !plan) fail('Payment plan not found', 404);
+      const projectId = plan ? plan.project_id : str(body.project_id, 'project');
+      await lockCustomerProject(projectId, allowed, db);
+      const partyId = plan
+        ? plan.party_id
+        : (await rows('project_customer_links', db)).find((link) => link.project_id === projectId)
+            ?.party_id;
+      if (!partyId) fail('Link the project to an Accounts customer first', 409);
+      if (!plan && body.party_id !== partyId)
+        fail('The linked customer changed. Refresh the project before scheduling payment.', 409);
+      if (
+        values.milestone_id &&
+        !(await rows('project_milestones', db)).some(
+          (stage) => stage.id === values.milestone_id && stage.project_id === projectId,
+        )
+      )
+        fail('Choose a timeline milestone for this project');
+      const planId = plan?.id || randomUUID();
+      if (plan) await patch('customer_payment_plans', planId, values, db);
+      else
+        await insert(
+          'customer_payment_plans',
+          {
+            id: planId,
+            project_id: projectId,
+            party_id: partyId,
+            created_by: user.id,
+            ...values,
+          },
+          db,
+        );
+      await audit(
+        db,
+        user,
+        plan ? 'edit_customer_payment_plan' : 'create_customer_payment_plan',
+        'customer_payment_plans',
+        planId,
+      );
+      return { id: planId };
+    });
+  }
+
   async function allocate(db, payment, bill, allocated) {
     if (payment.status !== 'Posted' || bill.status !== 'Posted')
       fail('Only posted payments and bills can be allocated');
@@ -664,8 +980,60 @@ export async function createCommerce({ pool, memory }) {
     await insert('payment_allocations', allocation, db);
     return allocation;
   }
+  const statementImports = async () =>
+    pool
+      ? (
+          await pool.query(
+            'SELECT id,bank_account_id,filename,period_from,period_to,transaction_count,created_at FROM bank_statement_imports',
+          )
+        ).rows
+      : memory.bank_statement_imports.map(({ file_data, ...row }) => row);
+  const statementImport = async (id) =>
+    pool
+      ? (
+          await pool.query(
+            'SELECT filename,file_data FROM bank_statement_imports WHERE id::text=$1',
+            [id],
+          )
+        ).rows[0]
+      : memory.bank_statement_imports.find((row) => row.id === id);
+  const treasury = createTreasury({
+    rows,
+    statementImports,
+    statementImport,
+    insert,
+    patch,
+    transaction,
+    audit,
+    fail,
+    str,
+    day,
+    cents,
+  });
+  const treasuryRoutes = new Set([
+    'bank-accounts',
+    'bank-transactions',
+    'bank-import',
+    'bank-reconciliations',
+    'finance-instruments',
+    'finance-documents',
+  ]);
   return {
-    async handle({ path, method, body, user, allowed }) {
+    treasuryFile: treasury.file,
+    bankStatementFile: treasury.bankFile,
+    financeDeadlines: treasury.deadlines,
+    async handle({ path, method, body, user, allowed: inScope }) {
+      const canUseOffice = hasCompanyAccountingScope(user);
+      const allowed = (id) => (id === null ? canUseOffice : inScope(id));
+      const projectId = async () => {
+        const id =
+          body.project_id === 'head-office' || body.project_id === null
+            ? null
+            : str(body.project_id, 'project');
+        if (!allowed(id) || (id !== null && (await rows('projects')).every((p) => p.id !== id)))
+          fail('Project or Head Office access denied', 403);
+        return id;
+      };
       if (path.startsWith('/api/commerce/equipment-expenses/') && method === 'PATCH')
         return transaction(null, async (db) => {
           if (db)
@@ -676,7 +1044,11 @@ export async function createCommerce({ pool, memory }) {
             body,
             id: path.split('/')[4],
             user,
-            allowed,
+            allowed: (id) =>
+              allowed(id) ||
+              (id === null &&
+                ['verify', 'return'].includes(body.action) &&
+                can(user, 'access:head_office_equipment')),
             rows,
             insert,
             patch,
@@ -684,11 +1056,53 @@ export async function createCommerce({ pool, memory }) {
             db,
           });
         });
+      if (path === '/api/commerce/parties' && method === 'GET') {
+        const accountsAccess = can(user, 'view:commerce');
+        const customerLookup = can(user, 'create:projects') || can(user, 'create:equipment');
+        if (
+          !accountsAccess &&
+          ![
+            'create:projects',
+            'create:materials',
+            'create:equipment',
+            'submit:equipment_logs',
+            'create:expenses',
+          ].some((permission) => can(user, permission)) &&
+          user.role !== 'project_manager'
+        )
+          fail('Party lookup access denied', 403);
+        return (await rows('parties'))
+          .filter(
+            (party) =>
+              accountsAccess ||
+              party.type === 'Supplier' ||
+              (customerLookup && party.type === 'Client'),
+          )
+          .map(({ id, name, type, pan }) => ({
+            id,
+            name,
+            type,
+            ...(accountsAccess ? { pan } : {}),
+          }));
+      }
       if (!can(user, 'view:commerce')) fail('Accounts access denied', 403);
-      if (path === '/api/commerce' && method === 'GET') return data(allowed);
+      if (path === '/api/commerce' && method === 'GET') {
+        const [summary, customers, finance] = await Promise.all([
+          data(allowed, pool, canUseOffice && can(user, 'reconcile:bank')),
+          customerWorkspace(allowed, user),
+          treasury.data(user, allowed),
+        ]);
+        return { ...summary, ...customers, ...finance };
+      }
       const action = path.split('/')[3],
         id = path.split('/')[4];
       if (method === 'POST' && id) fail('Invalid accounts route', 404);
+      if (treasuryRoutes.has(action))
+        return treasury.handle({ action, id, method, body, user, allowed, projectId });
+      if (action === 'project-customers' && method === 'PATCH' && id)
+        return linkProjectCustomer(id, body, user, allowed);
+      if (action === 'customer-payment-plans' && (method === 'POST' || (method === 'PATCH' && id)))
+        return saveCustomerPaymentPlan(id, body, user, allowed);
       if (
         ![
           'parties',
@@ -737,12 +1151,11 @@ export async function createCommerce({ pool, memory }) {
       if (method !== 'POST' && method !== 'PATCH') fail('Method not allowed', 405);
       if (action === 'assets') {
         if (method === 'POST') {
-          const project_id = str(body.project_id, 'project'),
+          const project_id = await projectId(),
             purchase_date = day(body.purchase_date, 'purchase date'),
             cost = cents(body.cost, 'asset cost'),
             residual = cents(body.residual_value || '0', 'residual value'),
             life = Number(body.useful_life_months);
-          if (!allowed(project_id)) fail('Project access denied', 403);
           if (!Number.isInteger(life) || life <= 0 || life > 1200)
             fail('Enter a valid useful life in months');
           if (residual > cost) fail('Residual value cannot exceed asset cost');
@@ -859,12 +1272,11 @@ export async function createCommerce({ pool, memory }) {
       }
       if (action === 'adjustments') {
         if (method === 'POST') {
-          const project_id = str(body.project_id, 'project'),
+          const project_id = await projectId(),
             party_id = str(body.party_id, 'party'),
             note_date = day(body.note_date, 'note date'),
             net = cents(body.net_amount, 'net amount'),
             tax = cents(body.tax_amount || '0', 'tax amount');
-          if (!allowed(project_id)) fail('Project access denied', 403);
           if (!['Credit note', 'Debit note'].includes(body.adjustment_type))
             fail('Invalid adjustment type');
           if (!['Purchase', 'Sale'].includes(body.transaction_type))
@@ -1047,12 +1459,11 @@ export async function createCommerce({ pool, memory }) {
       }
       if (action === 'tds') {
         if (method === 'POST') {
-          const project_id = str(body.project_id, 'project'),
+          const project_id = await projectId(),
             party_id = str(body.party_id, 'party'),
             transaction_date = day(body.transaction_date, 'transaction date'),
             gross = cents(body.gross_amount, 'gross amount'),
             rate = Number(body.rate);
-          if (!allowed(project_id)) fail('Project access denied', 403);
           if (!(await rows('parties')).some((party) => party.id === party_id))
             fail('Party not found');
           if (!Number.isFinite(rate) || rate < 0 || rate > 100) fail('Enter a valid TDS rate');
@@ -1126,13 +1537,15 @@ export async function createCommerce({ pool, memory }) {
       }
       if (action === 'bank-lines') {
         if (method === 'POST') {
-          const project_id = str(body.project_id, 'project'),
+          const project_id = await projectId(),
             statement_date = day(body.statement_date, 'statement date'),
             debit = cents(body.debit || '0', 'bank debit'),
             credit = cents(body.credit || '0', 'bank credit');
-          if (!allowed(project_id)) fail('Project access denied', 403);
           if (debit > 0 === credit > 0) fail('Enter either a bank debit or credit');
           return transaction(null, async (db) => {
+            await lockTreasury(db);
+            if ((await rows('bank_accounts', db)).length)
+              fail('Use a registered bank account for new statement transactions', 409);
             const row = {
               id: randomUUID(),
               project_id,
@@ -1160,7 +1573,7 @@ export async function createCommerce({ pool, memory }) {
         }
         return transaction(null, async (db) => {
           const line = (await rows('bank_statement_lines', db)).find(
-            (item) => item.id === id && allowed(item.project_id),
+            (item) => item.id === id && !item.bank_account_id && allowed(item.project_id),
           );
           if (!line) fail('Bank statement line not found', 404);
           if (line.payment_id) fail('Bank statement line is already reconciled', 409);
@@ -1168,6 +1581,8 @@ export async function createCommerce({ pool, memory }) {
             (item) =>
               item.id === body.payment_id &&
               item.project_id === line.project_id &&
+              !item.bank_account_id &&
+              item.method !== 'Cash' &&
               item.status === 'Posted',
           );
           if (!payment) fail('Select a posted payment from the same project');
@@ -1205,6 +1620,7 @@ export async function createCommerce({ pool, memory }) {
         if (!['Asset', 'Liability', 'Equity', 'Income', 'Expense'].includes(type))
           fail('Invalid account type');
         return transaction(null, async (db) => {
+          await lockTreasury(db);
           if (
             (await rows('ledger_accounts', db)).some(
               (account) => account.code.toLowerCase() === code.toLowerCase(),
@@ -1218,9 +1634,7 @@ export async function createCommerce({ pool, memory }) {
         });
       }
       if (action === 'journals' && method === 'POST') {
-        const project_id = str(body.project_id, 'project');
-        if (!allowed(project_id) || (await rows('projects')).every((p) => p.id !== project_id))
-          fail('Project access denied', 403);
+        const project_id = await projectId();
         if (!Array.isArray(body.lines) || body.lines.length < 2 || body.lines.length > 100)
           fail('A journal voucher needs 2–100 lines');
         const accounts = await rows('ledger_accounts'),
@@ -1288,7 +1702,10 @@ export async function createCommerce({ pool, memory }) {
         );
         if (!found) fail('Journal voucher not found', 404);
         return transaction(null, async (db) => {
+          await lockTreasury(db);
           const voucher = (await rows('journal_vouchers', db)).find((item) => item.id === id);
+          if (['Posted', 'Voided'].includes(body.status))
+            await treasury.assertVoucherChange(voucher, body.status === 'Voided', db);
           if (body.status === 'Posted') {
             if (voucher.status !== 'Draft') fail('Only draft journals can be posted', 409);
             if (voucher.created_by === user.id)
@@ -1366,21 +1783,19 @@ export async function createCommerce({ pool, memory }) {
             String(value || '')
               .replace(/\s+/g, '')
               .toUpperCase();
-          if (
-            type === 'Supplier' &&
-            panKey(row.pan) &&
-            parties.some(
-              (p) => p.id !== id && p.type === 'Supplier' && panKey(p.pan) === panKey(row.pan),
-            )
-          )
-            fail(
-              'This PAN / VAT is already registered to another supplier. Use the existing supplier or correct the PAN.',
-              409,
-            );
+          const pan = panKey(row.pan);
+          if (pan && parties.some((p) => p.id !== id && panKey(p.pan) === pan))
+            fail('This PAN / VAT is already registered to another party.', 409);
           if (parties.some((p) => p.id !== id && p.name.toLowerCase() === name.toLowerCase()))
             fail('Party name already exists', 409);
           if (method === 'PATCH') {
             if (!parties.some((p) => p.id === id)) fail('Party not found', 404);
+            if (
+              type !== 'Client' &&
+              ((await rows('project_customer_links', db)).some((link) => link.party_id === id) ||
+                (await rows('customer_payment_plans', db)).some((plan) => plan.party_id === id))
+            )
+              fail('This customer is linked to a project or payment plan', 409);
             await patch('parties', id, row, db);
           } else {
             row.id = randomUUID();
@@ -1398,16 +1813,44 @@ export async function createCommerce({ pool, memory }) {
         });
       }
       if (action === 'bills' && method === 'POST') {
-        const project_id = str(body.project_id, 'project'),
+        const project_id = await projectId(),
           party_id = str(body.party_id, 'party');
-        if (!allowed(project_id) || (await rows('projects')).every((p) => p.id !== project_id))
-          fail('Project access denied', 403);
         if (!['Purchase', 'Sale'].includes(body.type)) fail('Invalid bill type');
         const bill_date = day(body.bill_date, 'bill date'),
           due_date = day(body.due_date, 'due date');
         if (due_date < bill_date) fail('Due date cannot precede bill date');
-        const calculated = calculateBill(body),
-          row = {
+        const workIds = body.equipment_log_ids;
+        if (
+          workIds !== undefined &&
+          (!Array.isArray(workIds) ||
+            workIds.length === 0 ||
+            workIds.length > 100 ||
+            new Set(workIds).size !== workIds.length ||
+            workIds.some(
+              (id) =>
+                typeof id !== 'string' ||
+                !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id),
+            ))
+        )
+          fail('Select 1–100 different equipment work logs.');
+        return transaction(party_id, async (db) => {
+          await assertOpenPeriod(bill_date, db);
+          const party = (await rows('parties', db)).find((p) => p.id === party_id);
+          if (!party) fail('Party not found');
+          const lines = workIds
+            ? [
+                await equipmentWorkLine(
+                  db,
+                  workIds,
+                  project_id,
+                  body.type,
+                  party,
+                  body.lines?.[0]?.rate,
+                ),
+              ]
+            : body.lines;
+          const calculated = calculateBill({ ...body, lines });
+          const row = {
             id: randomUUID(),
             project_id,
             party_id,
@@ -1419,16 +1862,13 @@ export async function createCommerce({ pool, memory }) {
             ...calculated,
             ...taxDetails(body, body.type, calculated),
             purchase_order_id:
-              body.type === 'Purchase' && body.purchase_order_id
+              !workIds && body.type === 'Purchase' && body.purchase_order_id
                 ? str(body.purchase_order_id, 'purchase order')
                 : null,
             status: 'Draft',
             created_by: user.id,
+            ...(workIds ? { equipment_log_ids: workIds } : {}),
           };
-        return transaction(party_id, async (db) => {
-          await assertOpenPeriod(row.bill_date, db);
-          const party = (await rows('parties', db)).find((p) => p.id === party_id);
-          if (!party) fail('Party not found');
           if (
             (await rows('bills', db)).some(
               (b) =>
@@ -1453,7 +1893,7 @@ export async function createCommerce({ pool, memory }) {
             if (b.status !== 'Draft') fail('Only draft bills can be edited', 409);
             if (
               body.party_id !== b.party_id ||
-              body.project_id !== b.project_id ||
+              (body.project_id === 'head-office' ? null : body.project_id) !== b.project_id ||
               body.type !== b.type
             )
               fail(
@@ -1474,7 +1914,10 @@ export async function createCommerce({ pool, memory }) {
               )
             )
               fail('Bill number already exists', 409);
-            const calculated = calculateBill(body),
+            const lines = b.equipment_log_ids?.length
+              ? [{ ...b.lines[0], rate: body.lines?.[0]?.rate }]
+              : body.lines;
+            const calculated = calculateBill({ ...body, lines }),
               changes = {
                 number,
                 bill_date,
@@ -1483,7 +1926,7 @@ export async function createCommerce({ pool, memory }) {
                 ...calculated,
                 ...taxDetails(body, b.type, calculated),
                 purchase_order_id:
-                  b.type === 'Purchase' && body.purchase_order_id
+                  !b.equipment_log_ids?.length && b.type === 'Purchase' && body.purchase_order_id
                     ? str(body.purchase_order_id, 'purchase order')
                     : null,
               };
@@ -1529,7 +1972,10 @@ export async function createCommerce({ pool, memory }) {
                 ],
               );
             else {
-              const claimable = Math.round((tax * Number(b.input_tax_claimable || 0)) / 100),
+              const claimable = applyPercentage(
+                  tax,
+                  thousandths(b.input_tax_claimable || 0, 'input VAT claim percentage'),
+                ),
                 expense = net + tax - claimable,
                 costAccount = String(b.vat_category || '').startsWith('Capital')
                   ? 'fixed_assets'
@@ -1574,10 +2020,8 @@ export async function createCommerce({ pool, memory }) {
         });
       }
       if (action === 'payments' && method === 'POST') {
-        const project_id = str(body.project_id, 'project'),
+        const project_id = await projectId(),
           party_id = str(body.party_id, 'party');
-        if (!allowed(project_id) || (await rows('projects')).every((p) => p.id !== project_id))
-          fail('Project access denied', 403);
         if (
           !['Paid', 'Received'].includes(body.direction) ||
           !['Bank transfer', 'Cash', 'Cheque', 'Wallet'].includes(body.method)
@@ -1599,7 +2043,18 @@ export async function createCommerce({ pool, memory }) {
           created_by: user.id,
         };
         return transaction(party_id, async (db) => {
+          await lockTreasury(db);
           await assertOpenPeriod(row.payment_date, db);
+          const accounts = await rows('bank_accounts', db);
+          const bank = accounts.find((item) => item.id === body.bank_account_id);
+          if (row.method === 'Cash' && body.bank_account_id)
+            fail('Cash payments do not use a bank account');
+          if (row.method !== 'Cash' && (body.bank_account_id || accounts.length) && !bank)
+            fail('Choose the bank account used for this payment');
+          if (bank) {
+            await treasury.assertBookOpen([bank.ledger_account_id], row.payment_date, db);
+            row.bank_account_id = bank.id;
+          }
           if (!(await rows('parties', db)).some((p) => p.id === party_id)) fail('Party not found');
           if (
             (await rows('payments', db)).some(
@@ -1614,7 +2069,9 @@ export async function createCommerce({ pool, memory }) {
             if (!linkedBill) fail('Bill not found');
             await allocate(db, row, linkedBill, value);
           }
-          const moneyAccount = row.method === 'Cash' ? 'cash' : 'bank',
+          const moneyAccount = bank
+              ? { account_id: bank.ledger_account_id }
+              : { account: row.method === 'Cash' ? 'cash' : 'bank' },
             counterAccount = linkedBill
               ? row.direction === 'Paid'
                 ? 'payables'
@@ -1637,10 +2094,10 @@ export async function createCommerce({ pool, memory }) {
             row.direction === 'Paid'
               ? [
                   { account: counterAccount, debit: value, credit: 0 },
-                  { account: moneyAccount, debit: 0, credit: value },
+                  { ...moneyAccount, debit: 0, credit: value },
                 ]
               : [
-                  { account: moneyAccount, debit: value, credit: 0 },
+                  { ...moneyAccount, debit: value, credit: 0 },
                   { account: counterAccount, debit: 0, credit: value },
                 ],
           );
@@ -1652,7 +2109,14 @@ export async function createCommerce({ pool, memory }) {
         const found = (await rows('payments')).find((p) => p.id === id);
         if (!found || !allowed(found.project_id)) fail('Payment not found', 404);
         return transaction(found.party_id, async (db) => {
+          await lockTreasury(db);
           const p = (await rows('payments', db)).find((p) => p.id === id);
+          if (p.bank_account_id) {
+            const voucher = (await rows('journal_vouchers', db)).find(
+              (v) => v.source_type === 'Payment' && v.source_id === p.id && v.status === 'Posted',
+            );
+            if (voucher) await treasury.assertVoucherChange(voucher, true, db);
+          }
           if (p.status !== 'Posted' || body.status !== 'Voided')
             fail('Invalid payment action', 409);
           const reason = str(body.reason, 'void reason', 500);

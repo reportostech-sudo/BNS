@@ -1,10 +1,12 @@
+import { formatQuantity } from './ui-utils.js';
+
 const e = (v) =>
     String(v ?? '').replace(
       /[&<>"']/g,
       (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
     ),
   today = () => new Date(Date.now() + 20700000).toISOString().slice(0, 10),
-  q = (v) => Number(v || 0).toLocaleString('en-IN', { maximumFractionDigits: 6 }),
+  q = (value) => formatQuantity(value ?? 0),
   norm = (v) =>
     String(v || '')
       .trim()
@@ -28,7 +30,7 @@ export async function loadMaterialTransfers(context) {
         items.map((i) => `<option value="${e(i.id)}">${e(i.label ?? i.name)}</option>`).join(''),
       table = (headers, rows) =>
         `<div class="table-wrap"><table><thead><tr>${headers.map((h) => `<th>${e(h)}</th>`).join('')}</tr></thead><tbody>${rows.join('') || `<tr><td colspan="${headers.length}">No transfers.</td></tr>`}</tbody></table></div>`;
-    root.innerHTML = `<section class="card"><div class="card-head"><div><h2>Project stock transfers</h2><p>Dispatch → in transit → destination confirms receipt</p></div><button class="btn" id="dispatch-material">Dispatch stock</button></div><div style="padding:0 20px 20px"><p class="accounts-note">Dispatch deducts source stock. Only confirmed receipts add destination stock. Record shortages or damage in the transfer notes; remaining quantities stay in transit for follow-up. Register a matching stock item at the destination before receipt.</p>${table(
+    root.innerHTML = `<section class="card"><div class="card-head"><div><h2>Project stock transfers</h2></div><button class="btn" id="dispatch-material">Dispatch stock</button></div><div style="padding:0 20px 20px"><p class="accounts-note">Dispatch deducts source stock. Only confirmed receipts add destination stock.</p>${table(
       [
         'Reference / date',
         'Route / material',
@@ -42,7 +44,7 @@ export async function loadMaterialTransfers(context) {
         (t) =>
           `<tr><td>${e(t.reference)}<br>${e(String(t.dispatch_date).slice(0, 10))}</td><td>${e(name(t.source_project_id))} → ${e(name(t.destination_project_id))}<br>${e(t.material_name)} · ${e(t.specification)}</td><td>${q(t.quantity)} ${e(t.unit)}</td><td>${q(t.received)}</td><td>${q(t.returned)} / ${q(t.lost)}</td><td>${q(t.in_transit)} ${e(t.unit)}<br><small>${q(t.pending_loss)} awaiting loss review</small></td><td>${t.can_receive && Number(t.remaining) > 0 ? `<button class="linkbutton" data-transfer-receive="${e(t.id)}">Confirm receipt</button>` : ''}${Number(t.remaining) > 0 ? `${t.can_return ? `<button class="linkbutton" data-transfer-return="${e(t.id)}">Confirm return to source</button>` : ''}<button class="linkbutton" data-transfer-loss="${e(t.id)}">Report loss</button>` : ''}<button class="linkbutton" data-transfer-note="${e(t.id)}">History / note</button></td></tr>`,
       ),
-    )}<details><summary>Correct a receipt, return or approved loss</summary><p class="accounts-note">Request a full reversal of the mistaken event, then record the correct transaction after another authorised user approves. Confirm physical stock before requesting: approval deducts the original receipt or return from its store and reopens the quantity in transit.</p>${table(
+    )}<details><summary>Correct a receipt, return or approved loss</summary><p class="accounts-note">An approved correction deducts the original receipt or return from its store and reopens the quantity in transit.</p>${table(
       ['Transfer / event', 'Quantity / recorded by', 'Correction'],
       data.events
         .filter((v) => ['Received', 'Returned', 'Loss approved'].includes(v.action))
@@ -54,13 +56,13 @@ export async function loadMaterialTransfers(context) {
       ['Transfer / original event', 'Quantity / status', 'Request / review', 'Actions'],
       data.corrections.map(
         (c) =>
-          `<tr><td>${e(data.transfers.find((t) => t.id === c.transfer_id)?.reference)}<br>${e(data.events.find((v) => v.id === c.event_id)?.action)}</td><td>${q(c.quantity)} ${e(data.transfers.find((t) => t.id === c.transfer_id)?.unit)}<br>${e(c.status)}</td><td>${e(c.created_by_name)} · ${e(c.note)}<br>${e(c.reviewed_by_name || '')} · ${e(c.review_note || '')}</td><td>${c.can_review ? `<button class="linkbutton" data-correction-review="approve_correction:${e(c.id)}">Approve reversal</button><button class="linkbutton" data-correction-review="reject_correction:${e(c.id)}">Reject</button>` : ''}${c.can_cancel ? `<button class="linkbutton" data-correction-review="cancel_correction:${e(c.id)}">Cancel request</button>` : ''}</td></tr>`,
+          `<tr data-record-id="${e(c.id)}"><td>${e(data.transfers.find((t) => t.id === c.transfer_id)?.reference)}<br>${e(data.events.find((v) => v.id === c.event_id)?.action)}</td><td>${q(c.quantity)} ${e(data.transfers.find((t) => t.id === c.transfer_id)?.unit)}<br>${e(c.status)}</td><td>${e(c.created_by_name)} · ${e(c.note)}<br>${e(c.reviewed_by_name || '')} · ${e(c.review_note || '')}</td><td>${c.can_review ? `<button class="linkbutton" data-correction-review="approve_correction:${e(c.id)}">Approve reversal</button><button class="linkbutton" data-correction-review="reject_correction:${e(c.id)}">Reject</button>` : ''}${c.can_cancel ? `<button class="linkbutton" data-correction-review="cancel_correction:${e(c.id)}">Cancel request</button>` : ''}</td></tr>`,
       ),
     )}<h3>Loss requests</h3>${table(
       ['Loss request', 'Quantity / status', 'Reported by / review', 'Actions'],
       data.losses.map(
         (l) =>
-          `<tr><td>${e(data.transfers.find((t) => t.id === l.transfer_id)?.reference)}<br>${e(l.note)}</td><td>${q(l.quantity)} ${e(data.transfers.find((t) => t.id === l.transfer_id)?.unit)}<br>${e(l.status)}</td><td>${e(l.created_by_name)}${l.reviewed_by_name ? '<br>Reviewed by ' + e(l.reviewed_by_name) : ''}<br>${e(l.review_note || '')}</td><td>${l.can_review ? `<button class="linkbutton" data-loss-review="approve_loss:${e(l.id)}">Approve loss</button><button class="linkbutton" data-loss-review="reject_loss:${e(l.id)}">Reject</button>` : ''}${l.can_cancel ? `<button class="linkbutton" data-loss-review="cancel_loss:${e(l.id)}">Cancel request</button>` : ''}</td></tr>`,
+          `<tr data-record-id="${e(l.id)}"><td>${e(data.transfers.find((t) => t.id === l.transfer_id)?.reference)}<br>${e(l.note)}</td><td>${q(l.quantity)} ${e(data.transfers.find((t) => t.id === l.transfer_id)?.unit)}<br>${e(l.status)}</td><td>${e(l.created_by_name)}${l.reviewed_by_name ? '<br>Reviewed by ' + e(l.reviewed_by_name) : ''}<br>${e(l.review_note || '')}</td><td>${l.can_review ? `<button class="linkbutton" data-loss-review="approve_loss:${e(l.id)}">Approve loss</button><button class="linkbutton" data-loss-review="reject_loss:${e(l.id)}">Reject</button>` : ''}${l.can_cancel ? `<button class="linkbutton" data-loss-review="cancel_loss:${e(l.id)}">Cancel request</button>` : ''}</td></tr>`,
       ),
     )}<p class="accounts-note">Earlier manual transfers are retained in the stock ledger. This workflow records quantities; it does not post a purchase or financial expense. Returns credit only undelivered quantities physically received back at source. Approved losses close quantities without adding store stock or posting an expense. Already received stock must use a new reverse-direction transfer.</p></div></section>`;
     enhanceDataTables?.({ root, csrf, company, page: 'Material transfers', toast });

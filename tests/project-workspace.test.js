@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { formatQuantity } from '../public/ui-utils.js';
 const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8')
   .split('function openProjectWorkspace(')[1]
   .split('\nfunction setupExpenseMilestone(')[0];
@@ -74,6 +75,7 @@ function render(section, permissions = [], from = '', to = '') {
     ),
   );
   const ctx = {
+    formatQuantity,
     today: () => '2026-10-28',
     safetyData: { records: [] },
     qualityData: { records: [] },
@@ -87,11 +89,14 @@ function render(section, permissions = [], from = '', to = '') {
     branding: { company_name: 'Test company' },
     page: 'Projects',
     projectDashboardState: null,
+    projectListOnly: false,
+    search: '',
+    filter: '',
     pageAllowed: () => true,
     close() {},
     enhanceDataTables() {},
     location: { hash: '#project/one' },
-    history: { pushState() {} },
+    history: { pushState() {}, replaceState() {} },
     resourceData: {
       materials: [],
       material_transactions: [],

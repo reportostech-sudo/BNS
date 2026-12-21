@@ -174,3 +174,147 @@ test('manager assignment validates before write and duplicate email is rejected'
   assert.equal(scoped.data.projects.length, 1);
   assert(scoped.data.expenses.length > 0);
 });
+
+test('Head Office Accountant covers new sites and office books while operational access stays scoped', async () => {
+  const [assigned] = (await req('data?include=projects')).data.projects;
+  const credentials = {
+    name: 'Head Office Accountant',
+    email: 'head-office-accountant@test.example',
+    password: 'Head-office-accountant-test-123!',
+    role: 'accountant',
+    project_ids: [assigned.id],
+    head_office_accounts: true,
+  };
+  assert.equal((await req('users', 'POST', { ...credentials, role: 'engineer' })).status, 400);
+  const user = await req('users', 'POST', credentials);
+  assert.equal(user.status, 201);
+  assert(user.data.effective_permissions.includes('approve:site_advances'));
+  const office = (await req('login', 'POST', credentials)).cookie;
+  const siteCredentials = {
+    ...credentials,
+    email: 'site-accountant@test.example',
+    head_office_accounts: false,
+  };
+  assert.equal((await req('users', 'POST', siteCredentials)).status, 201);
+  const site = (await req('login', 'POST', siteCredentials)).cookie;
+  const project = await req('projects', 'POST', {
+    name: 'New site after accountant setup',
+    code: 'HQ-FUTURE-1',
+    type: 'Building',
+    province: assigned.province,
+    district: assigned.district,
+    location: 'Test site',
+    client: 'Test client',
+    manager: 'Test manager',
+    budget: 0,
+    start_date: '2025-01-01',
+    end_date: '2025-12-31',
+  });
+  assert.equal(project.status, 201);
+  const future = project.data.id;
+  const accountingProjects = (
+    await req('data?include=projects&context=accounts', 'GET', null, office)
+  ).data.projects;
+  assert(accountingProjects.some((row) => row.id === future));
+  const operational = (await req('records/projects', 'GET', null, office)).data.records;
+  assert.deepEqual(
+    operational.map((row) => row.id),
+    [assigned.id],
+  );
+  assert.equal((await req('users', 'GET', null, office)).status, 403);
+  const party = (
+    await req(
+      'commerce/parties',
+      'POST',
+      { name: 'Head Office test supplier', type: 'Supplier' },
+      office,
+    )
+  ).data;
+  const draft = {
+    project_id: 'head-office',
+    party_id: party.id,
+    type: 'Purchase',
+    number: 'OFFICE-1',
+    bill_date: '2025-02-01',
+    due_date: '2025-02-28',
+    discount: '0',
+    tax_rate: '0',
+    lines: [{ description: 'Office supplies', quantity: '1', unit: 'set', rate: '500' }],
+  };
+  assert.equal((await req('commerce/bills', 'POST', draft, site)).status, 403);
+  const officeBill = await req('commerce/bills', 'POST', draft, office);
+  assert.equal(officeBill.status, 201);
+  assert.equal(officeBill.data.project_id, null);
+  assert.equal(
+    (
+      await req(
+        'commerce/bills/' + officeBill.data.id,
+        'PATCH',
+        { ...draft, notes: 'Updated draft' },
+        office,
+      )
+    ).status,
+    200,
+  );
+  const posting = await req('commerce/bills/' + officeBill.data.id, 'PATCH', { status: 'Posted' });
+  assert.equal(posting.status, 200);
+  const officePayment = await req(
+    'commerce/payments',
+    'POST',
+    {
+      project_id: 'head-office',
+      party_id: party.id,
+      direction: 'Paid',
+      payment_date: '2025-02-02',
+      amount: '500',
+      method: 'Cash',
+      reference: 'HQ-ACCESS-PAY-1',
+      bill_id: officeBill.data.id,
+    },
+    office,
+  );
+  assert.equal(officePayment.status, 201);
+  const futureDraft = { ...draft, project_id: future, number: 'HQ-FUTURE-1' };
+  assert.equal((await req('commerce/bills', 'POST', futureDraft, site)).status, 403);
+  assert.equal((await req('commerce/bills', 'POST', futureDraft, office)).status, 201);
+  const officeBooks = (await req('commerce', 'GET', null, office)).data;
+  assert.equal(officeBooks.bills.find((row) => row.id === officeBill.data.id).outstanding, '0.00');
+  assert(
+    officeBooks.journal_vouchers.some(
+      (row) => row.project_id === null && row.source_type === 'Payment',
+    ),
+  );
+  const siteBooks = (await req('commerce', 'GET', null, site)).data;
+  assert(!siteBooks.bills.some((row) => row.project_id === null || row.project_id === future));
+  assert(!siteBooks.payments.some((row) => row.project_id === null));
+  const expenseInput = {
+    project_id: 'head-office',
+    expense_date: '2025-02-03',
+    category: 'Office',
+    description: 'Office expense test',
+    amount: '100',
+  };
+  assert.equal((await req('expenses', 'POST', expenseInput, site)).status, 403);
+  const expense = await req('expenses', 'POST', expenseInput, office);
+  assert.equal(expense.status, 201);
+  assert.equal(expense.data.project_id, null);
+  assert.equal(
+    (await req('expenses/' + expense.data.id, 'PATCH', { status: 'Approved' })).status,
+    200,
+  );
+  assert(
+    !(await req('records/expenses', 'GET', null, site)).data.records.some(
+      (row) => row.id === expense.data.id,
+    ),
+  );
+  assert.equal(
+    (await req('users/' + user.data.id, 'PATCH', { ...credentials, head_office_accounts: false }))
+      .status,
+    200,
+  );
+  assert(
+    !(await req('commerce', 'GET', null, office)).data.bills.some(
+      (row) => row.project_id === null || row.project_id === future,
+    ),
+  );
+});

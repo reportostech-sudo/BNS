@@ -126,13 +126,25 @@
   .cash-plan-row {
     grid-template-columns: 1fr;
   }
-  .cash-chart {
-    grid-template-columns: repeat(12, 70px);
-  }
   .cash-metrics {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .cash-metrics b {
+  .cash-metrics b,
+  .cash-cost-strip b {
     font-size: 16px;
+    overflow-wrap: anywhere;
+  }
+  .cash-chart {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    height: auto;
+    gap: 16px 6px;
+    padding: 12px 0;
+  }
+  .cash-chart-month {
+    grid-template-rows: 100px auto auto;
+    min-width: 0;
+  }
+  .cash-chart-month small {
+    overflow-wrap: anywhere;
   }
 }

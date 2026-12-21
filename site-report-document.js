@@ -1,6 +1,7 @@
 import PDFDocument from 'pdfkit';
 import ExcelJS from 'exceljs';
 import { readReportMedia } from './report-media.js';
+import { formatQuantity } from './public/ui-utils.js';
 
 const text = (value) => String(value ?? '');
 const day = (value) => text(value).slice(0, 10);
@@ -63,7 +64,7 @@ async function pdf(report, company) {
     lines(
       report.activity_lines || report.snapshot.progress,
       (row) =>
-        `${row.activity}${row.location ? ` · ${row.location}` : ''}${row.work_package ? ` · ${row.work_package}` : ''} · planned ${row.planned_quantity ?? '—'} ${row.unit || ''} · achieved ${row.achieved_quantity ?? row.quantity ?? '—'} ${row.unit || ''} · variance ${row.variance ?? '—'}`,
+        `${row.activity}${row.location ? ` · ${row.location}` : ''}${row.work_package ? ` · ${row.work_package}` : ''} · planned ${formatQuantity(row.planned_quantity)} ${row.unit || ''} · achieved ${formatQuantity(row.achieved_quantity ?? row.quantity)} ${row.unit || ''} · variance ${formatQuantity(row.variance)}`,
     );
     heading('Labour & attendance');
     doc
@@ -87,7 +88,7 @@ async function pdf(report, company) {
     lines(
       report.snapshot.materials,
       (row) =>
-        `${row.material_name} · ${row.type} · ${row.quantity} ${row.unit} · ${row.reference || 'No reference'}`,
+        `${row.material_name} · ${row.type} · ${formatQuantity(row.quantity)} ${row.unit} · ${row.reference || 'No reference'}`,
     );
     heading('Safety and quality');
     lines(
@@ -113,7 +114,7 @@ async function pdf(report, company) {
     lines(
       report.tomorrow_plan || [],
       (row) =>
-        `${row.activity}${row.location ? ` · ${row.location}` : ''} · ${row.planned_quantity ?? '—'} ${row.unit || ''} · ${row.planned_workers ?? '—'} workers · ${row.materials_equipment || 'No resource detail'}`,
+        `${row.activity}${row.location ? ` · ${row.location}` : ''} · ${formatQuantity(row.planned_quantity)} ${row.unit || ''} · ${row.planned_workers ?? '—'} workers · ${row.materials_equipment || 'No resource detail'}`,
     );
     doc.moveDown(0.4).font('Helvetica-Bold').text('Additional look-ahead notes');
     doc.font('Helvetica').text(report.lookahead || 'No look-ahead entered.');
@@ -166,6 +167,8 @@ async function pdf(report, company) {
   });
 }
 
+const numericQuantity = (value) => (value == null || value === '' ? null : Number(value));
+
 async function excel(report, company) {
   const workbook = new ExcelJS.Workbook();
   workbook.creator = company;
@@ -213,10 +216,10 @@ async function excel(report, company) {
       row.activity,
       row.location,
       row.work_package,
-      row.planned_quantity,
-      row.achieved_quantity ?? row.quantity,
+      numericQuantity(row.planned_quantity),
+      numericQuantity(row.achieved_quantity ?? row.quantity),
       row.unit,
-      row.variance,
+      numericQuantity(row.variance),
       row.responsible_person,
       row.remarks ?? row.notes,
     ]),
@@ -262,7 +265,7 @@ async function excel(report, company) {
     (report.tomorrow_plan || []).map((row) => [
       row.activity,
       row.location,
-      row.planned_quantity,
+      numericQuantity(row.planned_quantity),
       row.unit,
       row.planned_workers,
       row.materials_equipment,
@@ -288,7 +291,7 @@ async function excel(report, company) {
       row.name,
       row.status,
       row.work_description,
-      row.fuel_quantity,
+      numericQuantity(row.fuel_quantity),
       row.approval_status,
     ]),
   );
@@ -298,7 +301,7 @@ async function excel(report, company) {
     report.snapshot.materials.map((row) => [
       row.material_name,
       row.type,
-      row.quantity,
+      numericQuantity(row.quantity),
       row.unit,
       row.reference,
     ]),

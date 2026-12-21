@@ -1,15 +1,11 @@
+import { formatNpr } from './ui-utils.js';
 const esc = (value) =>
   String(value ?? '').replace(
     /[&<>"']/g,
     (character) =>
       ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character],
   );
-const money = (value) =>
-  'NPR ' +
-  new Intl.NumberFormat('en-IN', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(Number(value || 0));
+const money = formatNpr;
 const monthLabel = (value) =>
   new Date(value + '-01T00:00:00Z').toLocaleDateString('en-GB', {
     month: 'short',

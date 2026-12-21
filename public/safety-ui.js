@@ -51,8 +51,12 @@ export async function loadSafety(ctx) {
         ev.preventDefault();
         ev.submitter.disabled = true;
         try {
-          await submit({ ...Object.fromEntries(new FormData(f)), attachments: await files(f) });
+          const submitted = await submit({
+            ...Object.fromEntries(new FormData(f)),
+            attachments: await files(f),
+          });
           close();
+          if (submitted?.offline_queued) return;
           await loadSafety(ctx);
           toast('Safety record saved');
         } catch (error) {

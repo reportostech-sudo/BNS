@@ -1,3 +1,4 @@
+import ExcelJS from 'exceljs';
 import { verifyPostgresHttp } from './verify-postgres-http.js';
 import { createCommerce } from '../commerce.js';
 import { createRecordStore } from '../record-store.js';
@@ -371,6 +372,12 @@ try {
   const consume = await useCall({ method: 'POST', body: useBody });
   let useData = await useCall({});
   assert.equal(useData.issues.find((i) => i.id === originalIssue.id).held, '40.000000');
+  assert.equal(useData.events.find((e) => e.id === consume.id).status, 'Pending');
+  await useCall({
+    method: 'POST',
+    user: checker,
+    body: { action: 'approve', event_id: consume.id, version: 1, note: 'Verified site use' },
+  });
   const waste = await useCall({
     method: 'POST',
     body: { ...useBody, type: 'Waste', quantity: '10', reference: 'WASTE-CUSTODY-1' },
@@ -406,6 +413,19 @@ try {
     Number(
       (await resources.data(user, () => true)).materials.find((m) => m.id === material.id).stock,
     );
+  assert.equal(await materialStock(), 100);
+  const returnApproval = {
+    action: 'approve',
+    event_id: returned.id,
+    version: 1,
+    note: 'Verified received stock',
+  };
+  await assert.rejects(useCall({ method: 'POST', body: returnApproval }), (e) => e.status === 403);
+  await useCall({ method: 'POST', user: checker, body: returnApproval });
+  await assert.rejects(
+    useCall({ method: 'POST', user: checker, body: returnApproval }),
+    (e) => e.status === 409,
+  );
   assert.equal(await materialStock(), 120);
   await stockCall({
     material_id: material.id,
@@ -422,7 +442,7 @@ try {
       body: {
         action: 'reverse',
         event_id: returned.id,
-        version: 1,
+        version: 2,
         note: 'Insufficient stock reversal test',
       },
     }),
@@ -438,13 +458,13 @@ try {
   await useCall({
     method: 'POST',
     user: checker,
-    body: { action: 'reverse', event_id: returned.id, version: 1, note: 'Correct mistaken return' },
+    body: { action: 'reverse', event_id: returned.id, version: 2, note: 'Correct mistaken return' },
   });
   assert.equal(await materialStock(), 100);
   await useCall({
     method: 'POST',
     user: checker,
-    body: { action: 'reverse', event_id: consume.id, version: 1, note: 'Correct consumption' },
+    body: { action: 'reverse', event_id: consume.id, version: 2, note: 'Correct consumption' },
   });
   await useCall({
     method: 'POST',
@@ -500,6 +520,12 @@ try {
     method: 'POST',
     body: { ...returnBody, issue_id: legacyIssue.id, quantity: '8', reference: 'RETURN-LEGACY-1' },
   });
+  assert.equal(await materialStock(), 80);
+  await useCall({
+    method: 'POST',
+    user: checker,
+    body: { action: 'approve', event_id: legacyReturn.id, version: 1, note: 'Verified return' },
+  });
   assert.equal(await materialStock(), 88);
   await assert.rejects(
     useCall({
@@ -520,7 +546,7 @@ try {
     body: {
       action: 'reverse',
       event_id: legacyReturn.id,
-      version: 1,
+      version: 2,
       note: 'Correct legacy return',
     },
   });
@@ -538,7 +564,79 @@ try {
   await assert.rejects(useCall({ user: { role: 'driver' } }), (e) => e.status === 403);
   await assert.rejects(useCall({ allowed: () => false }), (e) => e.status === 404);
   console.log(
-    'PostgreSQL material use passed: custody balances, waste approval, linked returns, replay protection, correction stock guards, concurrent use and legacy reconciliation.',
+    'PostgreSQL material use passed: custody balances, consumption, waste and return approvals, linked returns, replay protection, correction stock guards, concurrent use and legacy reconciliation.',
+  );
+  const fuelDrum = await stockCall({
+    project_id: project.id,
+    name: 'Excavator diesel',
+    category: 'Fuel',
+    unit: 'L',
+    store_location: 'Drum 1',
+    opening_stock: 60,
+    minimum: 10,
+  });
+  const fuelMachine = await resources.handle({
+    path: '/api/site-resources/equipment',
+    method: 'POST',
+    body: {
+      project_id: project.id,
+      name: 'Fuel stock excavator',
+      category: 'Excavator',
+      registration: 'DRUM-PG-01',
+      ownership: 'In-house',
+      opening_meter: 0,
+    },
+    user,
+    allowed: (id) => id === project.id,
+  });
+  const fuelCall = (body, id, actor = user) =>
+    resources.handle({
+      path: '/api/site-resources/equipment-fuel-requests' + (id ? '/' + id : ''),
+      method: id ? 'PATCH' : 'POST',
+      body,
+      user: actor,
+      allowed: (projectId) => projectId === project.id,
+    });
+  const fuelRequests = [];
+  for (const slip of ['DRUM-PG-A', 'DRUM-PG-B']) {
+    const request = await fuelCall({
+      equipment_id: fuelMachine.id,
+      request_date: '2026-10-23',
+      requested_quantity: 40,
+      purpose: 'Excavation',
+    });
+    await fuelCall({ status: 'Approved' }, request.id, checker);
+    fuelRequests.push({ request, slip });
+  }
+  const fuelRefills = await Promise.allSettled(
+    fuelRequests.map(({ request, slip }) =>
+      fuelCall(
+        {
+          status: 'Fulfilled',
+          fulfilled_quantity: 40,
+          fulfilled_date: '2026-10-23',
+          receipt_reference: slip,
+          fuel_stock_id: fuelDrum.id,
+        },
+        request.id,
+      ),
+    ),
+  );
+  assert.equal(fuelRefills.filter((r) => r.status === 'fulfilled').length, 1);
+  assert.equal(fuelRefills.find((r) => r.status === 'rejected').reason.status, 409);
+  const filledFuel = fuelRefills.find((r) => r.status === 'fulfilled').value;
+  const fuelData = await resources.data(user, (id) => id === project.id);
+  assert.equal(fuelData.materials.find((m) => m.id === fuelDrum.id).stock, 20);
+  assert.equal(
+    fuelData.material_transactions.filter((t) => t.material_id === fuelDrum.id).length,
+    1,
+  );
+  assert.equal(
+    (await useCall({})).issues.some((issue) => issue.id === filledFuel.stock_movement_id),
+    false,
+  );
+  console.log(
+    'PostgreSQL site drum refills passed: concurrent stock deduction, linked issue and custody exclusion.',
   );
   const countMaterial = await stockCall({
       project_id: project.id,
@@ -1849,11 +1947,14 @@ try {
     quotation_reference: 'PG-Q-001',
     quotation_date: '2026-10-31',
     quantity: 30,
-    unit_rate: 100,
+    unit_rate: 95,
     tax_rate: 0,
     delivery_days: 2,
     technically_compliant: true,
   });
+  const updatedQuote = await poCall('quotations/' + sourcingQuote.id, { unit_rate: 100 }, 'PATCH');
+  assert.equal(updatedQuote.id, sourcingQuote.id);
+  assert.equal(Number(updatedQuote.total_amount), 3000);
   await assert.rejects(
     poCall('purchase-orders', { request_id: partialDemand.id }),
     /Complete and approve supplier sourcing/,
@@ -1876,29 +1977,34 @@ try {
     'PATCH',
   );
   await assert.rejects(
-    poCall('rfqs/' + sourcingRfq.id, { action: 'approve' }, 'PATCH'),
-    /different authorized user/,
+    poCall('quotations/' + sourcingQuote.id, { unit_rate: 1 }, 'PATCH'),
+    /closed for quotation edits/,
   );
   await poCall(
     'rfqs/' + sourcingRfq.id,
-    { action: 'approve', note: 'Exception independently reviewed' },
+    { action: 'approve', note: 'Exception reviewed by director' },
     'PATCH',
-    { ...procurementVerifier, role: 'director' },
   );
   const persistedAward = (
     await pool.query('SELECT * FROM procurement_rfqs WHERE id=$1', [sourcingRfq.id])
   ).rows[0];
   assert.equal(persistedAward.status, 'Awarded');
+  assert.equal(persistedAward.reviewed_by, persistedAward.recommended_by);
   assert.equal(persistedAward.recommended_quotation_id, sourcingQuote.id);
   const awardEvents = (
     await pool.query('SELECT * FROM procurement_sourcing_events WHERE rfq_id=$1', [sourcingRfq.id])
   ).rows;
-  assert.equal(awardEvents.length, 4);
+  assert.equal(awardEvents.length, 5);
   const quoteEvent = awardEvents.find((event) => event.action === 'Supplier quotation recorded');
   assert.equal(quoteEvent.snapshot.quotation.id, sourcingQuote.id);
-  assert.equal(Number(quoteEvent.snapshot.quotation.unit_rate), 100);
+  assert.equal(Number(quoteEvent.snapshot.quotation.unit_rate), 95);
+  const editedQuoteEvent = awardEvents.find(
+    (event) => event.action === 'Supplier quotation updated',
+  );
+  assert.equal(Number(editedQuoteEvent.snapshot.previous_quotation.unit_rate), 95);
+  assert.equal(Number(editedQuoteEvent.snapshot.quotation.unit_rate), 100);
   assert(
-    awardEvents.some((event) => event.snapshot.review_note === 'Exception independently reviewed'),
+    awardEvents.some((event) => event.snapshot.review_note === 'Exception reviewed by director'),
   );
   const partialOrder = await poCall('purchase-orders', {
     request_id: partialDemand.id,
@@ -1917,7 +2023,7 @@ try {
   assert.equal(Number(sourcedOrder.unit_rate), 100);
   assert.equal(sourcedOrder.sourcing_quotation_id, sourcingQuote.id);
   console.log(
-    'PostgreSQL sourcing passed: pending PO gate, quotation exception, independent award, audit snapshots and locked PO values.',
+    'PostgreSQL sourcing passed: pending PO gate, quotation exception, director award, audit snapshots and locked PO values.',
   );
   const partialBody = {
     purchase_order_id: partialOrder.id,
@@ -2146,6 +2252,101 @@ try {
   })(user, new Set([project.id]));
   assert(notifications.every((item) => item.projectId === project.id));
   assert(!JSON.stringify(notifications).includes('password_hash'));
+  const treasuryCall = (route, body, actor = user, method = 'POST') =>
+    commerce.handle({
+      path: '/api/commerce/' + route,
+      method,
+      body,
+      user: actor,
+      allowed: () => true,
+    });
+  const bank = await treasuryCall('bank-accounts', {
+    bank_name: 'Test Bank',
+    nickname: 'Postgres test operating',
+    account_number: '001234560250',
+  });
+  const bankLedger = (
+    await pool.query('SELECT id,type FROM ledger_accounts WHERE id=$1', [bank.ledger_account_id])
+  ).rows[0];
+  assert.equal(bankLedger.type, 'Asset');
+  assert.equal(bank.last_four, '0250');
+  assert(!('account_number' in bank));
+  const storedNumber = await treasuryCall('bank-accounts/' + bank.id, {}, user, 'GET');
+  assert.equal(storedNumber.account_number, '001234560250');
+  const bankPayment = await treasuryCall('payments', {
+    project_id: project.id,
+    party_id: party,
+    direction: 'Received',
+    payment_date: '2027-01-05',
+    method: 'Bank transfer',
+    bank_account_id: bank.id,
+    amount: '250.00',
+    reference: 'PG-TREASURY-001',
+  });
+  const bankEntry = (
+    await pool.query(
+      "SELECT jl.id FROM journal_lines jl JOIN journal_vouchers j ON jl.voucher_id=j.id WHERE j.source_type='Payment' AND j.source_id=$1 AND jl.account_id=$2",
+      [bankPayment.id, bankLedger.id],
+    )
+  ).rows[0];
+  const spreadsheet = new ExcelJS.Workbook();
+  const statementSheet = spreadsheet.addWorksheet('Bank statement');
+  statementSheet.addRow(['statement_date', 'reference', 'debit', 'credit']);
+  statementSheet.addRow([new Date('2027-01-05T00:00:00Z'), 'BNK-250', 0, 250]);
+  const statementBytes = Buffer.from(await spreadsheet.xlsx.writeBuffer());
+  const imported = await treasuryCall('bank-import', {
+    bank_account_id: bank.id,
+    file: { name: 'local-bank-test.xlsx', data: statementBytes.toString('base64') },
+  });
+  assert.deepEqual(imported, { inserted: 1, duplicates: 0 });
+  const statement = (
+    await pool.query(
+      'SELECT id,statement_import_id FROM bank_statement_lines WHERE bank_account_id=$1',
+      [bank.id],
+    )
+  ).rows[0];
+  await treasuryCall(
+    'bank-transactions/' + statement.id,
+    {
+      allocations: [{ journal_line_id: bankEntry.id, amount: '250.00' }],
+    },
+    user,
+    'PATCH',
+  );
+  const reconciliation = await treasuryCall('bank-reconciliations', {
+    bank_account_id: bank.id,
+    period_from: '2027-01-01',
+    period_to: '2027-01-31',
+    statement_opening: '0.00',
+    statement_closing: '250.00',
+  });
+  const treasuryReviewer = { id: randomUUID(), role: 'director' };
+  await pool.query('INSERT INTO users(id,name,email,password_hash,role) VALUES($1,$2,$3,$4,$5)', [
+    treasuryReviewer.id,
+    'Treasury reviewer',
+    'treasury-reviewer@test.invalid',
+    'unused-hash',
+    'director',
+  ]);
+  await treasuryCall(
+    'bank-reconciliations/' + reconciliation.id,
+    { action: 'approve' },
+    treasuryReviewer,
+    'PATCH',
+  );
+  const archive = await commerce.bankStatementFile(statement.statement_import_id, user);
+  assert.deepEqual(archive.bytes, statementBytes);
+  const reviews = await pool.query(
+    "SELECT action,snapshot->>'book_closing' AS balance FROM bank_reconciliation_events WHERE reconciliation_id=$1 ORDER BY created_at",
+    [reconciliation.id],
+  );
+  assert.deepEqual(reviews.rows, [
+    { action: 'Submit', balance: '250.00' },
+    { action: 'Approve', balance: '250.00' },
+  ]);
+  console.log(
+    'PostgreSQL treasury passed: named ledger, XLSX import, statement archive and reconciliation history.',
+  );
   const throttleA = createAuthThrottle({ pool }),
     throttleB = createAuthThrottle({ pool });
   await throttleA.check('integration:shared', 1);

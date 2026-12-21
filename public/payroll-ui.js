@@ -1,14 +1,11 @@
+import { formatNpr } from './ui-utils.js';
 import { readFieldFiles } from './field-drafts.js?v=payroll1';
 const e = (v) =>
     String(v ?? '').replace(
       /[&<>"']/g,
       (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
     ),
-  money = (v) =>
-    'NPR ' +
-    new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(
-      Number(v || 0),
-    ),
+  money = formatNpr,
   date = (v) => String(v || '').slice(0, 10),
   today = () => new Date(Date.now() + 20700000).toISOString().slice(0, 10);
 let selectedProject = '',
@@ -20,6 +17,11 @@ export async function loadPayroll(context) {
   if (!projects.length) {
     root.innerHTML = '<p class="empty">No assigned projects.</p>';
     return;
+  }
+  if (context.batchId && projects.some((p) => p.id === context.projectId)) {
+    selectedProject = context.projectId;
+    selectedBatch = context.batchId;
+    context = { ...context, batchId: '' };
   }
   if (!projects.some((p) => p.id === selectedProject)) selectedProject = projects[0].id;
   const project = selectedProject,
@@ -39,7 +41,7 @@ export async function loadPayroll(context) {
         .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
         .map(
           (b) =>
-            `<tr><td><button class="report-link" data-payroll-batch="${e(b.id)}">${e(b.number)}</button><br>${e(date(b.period_from))} → ${e(date(b.period_to))}</td><td>${e(b.status)}</td><td>${e(b.created_by_name)}</td><td>${e(b.reviewed_by_name || 'Awaiting review')}</td><td>${b.can_review ? `<button class="linkbutton" data-payroll-action="approve:${e(b.id)}">Approve</button> <button class="linkbutton" data-payroll-action="reject:${e(b.id)}">Reject</button>` : ''}${b.can_cancel ? `<button class="linkbutton" data-payroll-action="cancel:${e(b.id)}">Cancel batch</button>` : ''}</td></tr>`,
+            `<tr data-record-id="${e(b.id)}"><td><button class="report-link" data-payroll-batch="${e(b.id)}">${e(b.number)}</button><br>${e(date(b.period_from))} → ${e(date(b.period_to))}</td><td>${e(b.status)}</td><td>${e(b.created_by_name)}</td><td>${e(b.reviewed_by_name || 'Awaiting review')}</td><td>${b.can_review ? `<button class="linkbutton" data-payroll-action="approve:${e(b.id)}">Approve</button> <button class="linkbutton" data-payroll-action="reject:${e(b.id)}">Reject</button>` : ''}${b.can_cancel ? `<button class="linkbutton" data-payroll-action="cancel:${e(b.id)}">Cancel batch</button>` : ''}</td></tr>`,
         ),
     )}${
       batch

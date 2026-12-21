@@ -1,9 +1,22 @@
 import { canIssueStore } from './store-issue-requests.js';
-import { can } from './access.js';
+import { formatQuantity } from './public/ui-utils.js';
+import { can, equipmentAccessScope, hasCompanyAccountingScope } from './access.js';
 
 const day = (value) => String(value || '').slice(0, 10);
 const timestamp = (value) =>
   value && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
+const equipmentTables = new Set([
+  'equipment',
+  'equipment_logs',
+  'equipment_fuel_requests',
+  'equipment_maintenance_requests',
+]);
+function insuranceDeadline(expiry, today) {
+  const days = (Date.parse(expiry) - Date.parse(today)) / 86400000;
+  if (!days) return 'Expires today';
+  const count = Math.abs(days);
+  return `${count} ${count === 1 ? 'day' : 'days'} ${days > 0 ? 'remaining' : 'overdue'}`;
+}
 export function createAttention({
   pool,
   memory,
@@ -14,8 +27,12 @@ export function createAttention({
   quality,
   laboratoryTests,
   safety,
+  siteAdvances,
 }) {
   return async function attention(user, scope) {
+    const accountingScope = hasCompanyAccountingScope(user) ? null : scope;
+    const equipmentScope = equipmentAccessScope(user, scope);
+    const officeCanReview = hasCompanyAccountingScope(user);
     const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kathmandu' }).format(
       new Date(),
     );
@@ -23,8 +40,11 @@ export function createAttention({
       !pool && labour && can(user, 'verify:attendance') && can(user, 'view:labour')
         ? await labour.auditData()
         : null;
-    const projects = await records.list('projects', { scope });
-    const name = (id) => projects.find((project) => project.id === id)?.name || 'Assigned project';
+    const projects = await records.list('projects', { scope: accountingScope });
+    const name = (id) =>
+      id === null
+        ? 'Head Office'
+        : projects.find((project) => project.id === id)?.name || 'Assigned project';
     const allowed = (id) => !scope || scope.has(id);
     const items = [];
     const add = (row, title, detail, target, kind, reviewer, due) =>
@@ -36,12 +56,29 @@ export function createAttention({
         target,
         kind,
         reviewer,
+        priority_reason:
+          kind === 'safety' && Number(row.risk_score) >= 15
+            ? 'High-risk safety item'
+            : row.schedule_impact || row.blocker_reason
+              ? 'Schedule impact recorded'
+              : null,
         review_required: Boolean(row.review_required),
         created_at: timestamp(row.created_at || row.submitted_at),
         due_date: due || null,
         overdue: Boolean(due && day(due) < today),
+        ...(row.deadline_label ? { deadline_label: row.deadline_label } : {}),
       });
-    async function rows(table, columns, condition, predicate) {
+    async function rows(
+      table,
+      columns,
+      condition,
+      predicate,
+      rowScope = table === 'expenses'
+        ? accountingScope
+        : equipmentTables.has(table)
+          ? equipmentScope
+          : scope,
+    ) {
       if (!pool && table === 'quality_inspections' && quality)
         return (await quality.handle({ method: 'GET', user, allowed })).records.filter(predicate);
       if (!pool && table === 'safety_records' && safety)
@@ -52,10 +89,12 @@ export function createAttention({
         );
       if (!pool)
         return (labourData?.[table] || memory[table] || []).filter(
-          (row) => allowed(row.project_id) && predicate(row),
+          (row) => (!rowScope || rowScope.has(row.project_id)) && predicate(row),
         );
-      const params = [],
-        scoped = scope ? ` AND project_id=ANY($${params.push([...scope])}::uuid[])` : '';
+      const params = rowScope ? [[...rowScope]] : [];
+      const scoped = rowScope
+        ? ` AND (project_id=ANY($1::uuid[])${rowScope.has(null) ? ' OR project_id IS NULL' : ''})`
+        : '';
       return (
         await pool.query(`SELECT ${columns} FROM ${table} WHERE ${condition}${scoped}`, params)
       ).rows;
@@ -99,8 +138,9 @@ export function createAttention({
         ).then((list) => {
           for (const row of list)
             if (
-              (row[actor] !== user.id ||
-                (table === 'procurement_requests' && user.role === 'director')) &&
+              ((user.role === 'director' &&
+                ['procurement_requests', 'procurement_rfqs'].includes(table)) ||
+                [].concat(actor).every((field) => row[field] !== user.id)) &&
               row.updated_by !== user.id
             )
               add(
@@ -141,13 +181,62 @@ export function createAttention({
       'approve:expenses',
       'expenses',
       'description,submitted_by',
-      "status='Pending'",
-      (r) => r.status === 'Pending',
+      "status='Pending' AND funding_source IS NULL",
+      (r) => r.status === 'Pending' && !r.funding_source,
       'Expense awaiting approval',
       (r) => r.description,
       'Approvals',
       'approval:expenses',
     );
+    if (siteAdvances && can(user, 'approve:site_advances'))
+      jobs.push(
+        siteAdvances.pendingReviews(user, accountingScope).then((pending) => {
+          for (const row of pending)
+            add(
+              { ...row, review_required: true },
+              'Site advance bill awaiting your review',
+              row.bill_reference + ' · ' + row.payee,
+              'Site advances',
+              'site-advance-bill',
+              'Assigned Head Office reviewer',
+            );
+        }),
+      );
+    const canPayOffice =
+      officeCanReview && can(user, 'create:payments') && can(user, 'view:expenses');
+    const canApproveOffice =
+      officeCanReview && can(user, 'approve:expenses') && can(user, 'view:expenses');
+    if (canPayOffice || canApproveOffice)
+      jobs.push(
+        rows(
+          'expenses',
+          'id,project_id,description,payment_recipient,status,submitted_by,created_at,reviewed_at',
+          "funding_source='head_office' AND (status='Pending' OR (status='Approved' AND paid_on IS NULL))",
+          (row) =>
+            row.funding_source === 'head_office' &&
+            (row.status === 'Pending' || (row.status === 'Approved' && !row.paid_on)),
+        ).then((entries) => {
+          for (const row of entries) {
+            const pending = row.status === 'Pending';
+            if (pending ? !canApproveOffice || row.submitted_by === user.id : !canPayOffice)
+              continue;
+            add(
+              {
+                ...row,
+                review_required: pending,
+                created_at: pending ? row.created_at : row.reviewed_at,
+              },
+              pending
+                ? 'Head Office payment request awaiting approval'
+                : 'Head Office expense ready for payment',
+              row.description + ' · ' + row.payment_recipient,
+              'Finance',
+              pending ? 'head-office-expense' : 'head-office-payment',
+              pending ? 'Head Office approver' : 'Head Office accounts',
+            );
+          }
+        }),
+      );
     review(
       'approve:client_certificates',
       'client_progress_certificates',
@@ -210,26 +299,26 @@ export function createAttention({
     review(
       'approve:equipment_logs',
       'equipment_fuel_requests',
-      'purpose,requested_by',
+      'purpose',
       "status='Pending'",
       (r) => r.status === 'Pending',
       'Fuel request awaiting approval',
       (r) => r.purpose,
       'Approvals',
       'approval:fuel_requests',
-      'requested_by',
+      [],
     );
     review(
       'approve:equipment_logs',
       'equipment_maintenance_requests',
-      'issue,requested_by',
+      'issue',
       "status='Pending'",
       (r) => r.status === 'Pending',
       'Maintenance awaiting approval',
       (r) => r.issue,
       'Approvals',
       'approval:maintenance_requests',
-      'requested_by',
+      [],
     );
     review(
       'verify:procurement',
@@ -246,27 +335,28 @@ export function createAttention({
     review(
       'approve:procurement',
       'procurement_requests',
-      'request_no,item_description,submitted_by',
+      'request_no,item_description,submitted_by,verified_by',
       "status='Head Office Review'",
       (r) => r.status === 'Head Office Review',
       'Verified material request awaiting Head Office approval',
       (r) => r.request_no + ' · ' + r.item_description,
       'Procurement',
       'procurement',
-      'submitted_by',
+      ['submitted_by', 'verified_by'],
     );
-    review(
-      'approve:sourcing',
-      'procurement_rfqs',
-      'rfq_no,recommended_by',
-      "status='Pending Award'",
-      (r) => r.status === 'Pending Award',
-      'Supplier award awaiting independent approval',
-      (r) => r.rfq_no,
-      'Procurement',
-      'sourcing_award',
-      'recommended_by',
-    );
+    if (can(user, 'view:resource_costs'))
+      review(
+        'approve:sourcing',
+        'procurement_rfqs',
+        'rfq_no,recommended_by',
+        "status='Pending Award'",
+        (r) => r.status === 'Pending Award',
+        'Supplier award awaiting approval',
+        (r) => r.rfq_no,
+        'Procurement',
+        'sourcing_award',
+        'recommended_by',
+      );
     if (can(user, 'approve:payroll') && can(user, 'view:labour_pay'))
       review(
         'approve:payroll',
@@ -303,7 +393,8 @@ export function createAttention({
         jobs.push(
           rows(
             table,
-            'id,project_id,title,status,responsible_person,due_date,created_at,requested_by,updated_by',
+            'id,project_id,title,status,responsible_person,due_date,created_at,requested_by,updated_by' +
+              (kind === 'safety' ? ',risk_score' : ''),
             `status<>'${closed}'`,
             (r) => r.status !== closed,
           ).then((list) => {
@@ -411,18 +502,26 @@ export function createAttention({
       jobs.push(
         (async () => {
           const [orders, receipts, bills] = await Promise.all([
-            rows('purchase_orders', 'id,project_id,po_no,supplier_name', 'true', () => true),
+            rows(
+              'purchase_orders',
+              'id,project_id,po_no,supplier_name',
+              'true',
+              () => true,
+              accountingScope,
+            ),
             rows(
               'goods_receipts',
               'id,project_id,purchase_order_id,accepted_quantity',
               'true',
               () => true,
+              accountingScope,
             ),
             rows(
               'bills',
               'id,project_id,purchase_order_id,status,lines',
               "type='Purchase' AND status<>'Voided'",
               (r) => r.type === 'Purchase' && r.status !== 'Voided',
+              accountingScope,
             ),
           ]);
           for (const order of orders) {
@@ -481,19 +580,24 @@ export function createAttention({
                 );
         }),
       );
-    if (can(user, 'manage:material_use'))
-      review(
-        'manage:material_use',
-        'material_use_events',
-        'note,created_by',
-        "status='Pending'",
-        (r) => r.status === 'Pending',
-        'Material waste awaiting review',
-        (r) => r.note,
-        'Materials',
-        'material-use',
-        'created_by',
-      );
+    review(
+      'manage:material_use',
+      'material_use_events',
+      'type,reference,note,created_by',
+      "status='Pending'",
+      (row) => row.status === 'Pending',
+      (row) =>
+        ({
+          Consumed: 'Material consumption awaiting review',
+          Waste: 'Material waste awaiting review',
+          Returned: 'Material return awaiting review',
+        })[row.type] || 'Material use awaiting review',
+      (row) => row.reference + ' · ' + row.note,
+      'Materials',
+      'material-use',
+      'created_by',
+      'Independent project reviewer',
+    );
     review(
       'approve:stock_counts',
       'material_stock_counts',
@@ -502,7 +606,7 @@ export function createAttention({
       (r) => r.status === 'Pending',
       'Physical stock count awaiting review',
       (r) =>
-        `${r.count_no} · variance ${Number(r.variance_quantity) > 0 ? '+' : ''}${r.variance_quantity}`,
+        `${r.count_no} · variance ${Number(r.variance_quantity) > 0 ? '+' : ''}${formatQuantity(r.variance_quantity)}`,
       'Materials',
       'stock-count',
     );
@@ -563,17 +667,41 @@ export function createAttention({
               ['fitness_expiry', 'Fitness renewal'],
               ['next_service_date', 'Service'],
             ])
-              if (row[key] && day(row[key]) <= horizon.toISOString().slice(0, 10))
+              if (row[key] && day(row[key]) <= horizon.toISOString().slice(0, 10)) {
+                const expiry = day(row[key]);
                 add(
-                  { ...row, id: row.id + ':' + key },
-                  label + ' ' + (day(row[key]) < today ? 'overdue' : 'due soon') + ': ' + row.name,
+                  {
+                    ...row,
+                    id: row.id + ':' + key,
+                    deadline_label:
+                      key === 'insurance_expiry' ? insuranceDeadline(expiry, today) : undefined,
+                  },
+                  label + ' ' + (expiry < today ? 'overdue' : 'due soon') + ': ' + row.name,
                   row.registration || row.name,
                   'Equipment',
                   'equipment',
                   'Equipment team',
-                  row[key],
+                  expiry,
                 );
+              }
         }),
+      );
+    if (commerce?.financeDeadlines)
+      jobs.push(
+        commerce
+          .financeDeadlines(user, (id) => !accountingScope || accountingScope.has(id), today)
+          .then((list) => {
+            for (const row of list)
+              add(
+                row,
+                row.label + ' · ' + row.reference,
+                row.bank_name + ' · ' + row.owner,
+                'Accounts',
+                'finance-deadline',
+                row.owner,
+                row.due,
+              );
+          }),
       );
     await Promise.all(jobs);
     return items
@@ -594,7 +722,11 @@ export function createAttention({
       }))
       .sort(
         (a, b) =>
+          Number(b.priority_reason === 'High-risk safety item') -
+            Number(a.priority_reason === 'High-risk safety item') ||
+          Number(Boolean(b.priority_reason)) - Number(Boolean(a.priority_reason)) ||
           Number(b.overdue) - Number(a.overdue) ||
+          String(a.due_date || '9999').localeCompare(String(b.due_date || '9999')) ||
           String(a.created_at || '').localeCompare(String(b.created_at || '')),
       );
   };

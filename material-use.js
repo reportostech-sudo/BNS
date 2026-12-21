@@ -36,19 +36,32 @@ export function issueBalance(issue, events) {
         .filter((e) => e.type === type && status.includes(e.status))
         .reduce((n, e) => n + materialUnits(e.quantity), 0),
     issued = materialUnits(issue.quantity),
-    consumed = sum('Consumed', ['Recorded']),
+    consumed = sum('Consumed', ['Recorded', 'Approved']),
+    pendingConsumption = sum('Consumed', ['Pending']),
     waste = sum('Waste', ['Approved']),
-    pending = sum('Waste', ['Pending']),
-    returned = sum('Returned', ['Recorded']),
+    pendingWaste = sum('Waste', ['Pending']),
+    returned = sum('Returned', ['Recorded', 'Approved']),
+    pendingReturn = sum('Returned', ['Pending']),
     legacy = sum('Legacy accounted', ['Recorded']);
   return {
     issued: quantity(issued),
     consumed: quantity(consumed),
+    pending_consumption: quantity(pendingConsumption),
     approved_waste: quantity(waste),
-    pending_waste: quantity(pending),
+    pending_waste: quantity(pendingWaste),
     returned: quantity(returned),
+    pending_return: quantity(pendingReturn),
     legacy_accounted: quantity(legacy),
-    held: quantity(issued - consumed - waste - pending - returned - legacy),
+    held: quantity(
+      issued -
+        consumed -
+        pendingConsumption -
+        waste -
+        pendingWaste -
+        returned -
+        pendingReturn -
+        legacy,
+    ),
   };
 }
 const effects = {
@@ -78,6 +91,17 @@ export function createMaterialUse({ pool, memory }) {
     db
       ? (await db.query('SELECT * FROM ' + table + ' WHERE project_id=$1', [project])).rows
       : (memory[table] || []).filter((r) => r.project_id === project);
+  const fuelMovements = async (project, db = pool) => {
+    const refills = db
+      ? (
+          await db.query(
+            'SELECT stock_movement_id FROM equipment_fuel_requests WHERE project_id=$1 AND stock_movement_id IS NOT NULL',
+            [project],
+          )
+        ).rows
+      : await rows('equipment_fuel_requests', project, db);
+    return new Set(refills.map((r) => r.stock_movement_id).filter(Boolean));
+  };
   const insert = async (table, row, db) => {
     const keys = Object.keys(row);
     await db.query(
@@ -118,8 +142,9 @@ export function createMaterialUse({ pool, memory }) {
         const movements = await rows('material_transactions', project_id),
           materials = await rows('materials', project_id),
           events = await rows('material_use_events', project_id),
+          fuelIssues = await fuelMovements(project_id),
           issues = movements
-            .filter((t) => t.type === 'Issue' && !t.usage_event_id)
+            .filter((t) => t.type === 'Issue' && !t.usage_event_id && !fuelIssues.has(t.id))
             .map((t) => ({
               id: t.id,
               material_id: t.material_id,
@@ -140,7 +165,6 @@ export function createMaterialUse({ pool, memory }) {
           events: events.map((e) => ({
             ...e,
             can_review:
-              e.type === 'Waste' &&
               e.status === 'Pending' &&
               can(user, 'manage:material_use') &&
               e.created_by !== user.id,
@@ -167,7 +191,8 @@ export function createMaterialUse({ pool, memory }) {
           issue = (await rows('material_transactions', project_id, db)).find(
             (t) => t.id === body.issue_id && t.type === 'Issue' && !t.usage_event_id,
           );
-          if (!issue) fail('Original issue slip not found', 404);
+          if (!issue || (await fuelMovements(project_id, db)).has(issue.id))
+            fail('Original issue slip not found', 404);
         } else {
           event = (await rows('material_use_events', project_id, db)).find(
             (e) => e.id === body.event_id,
@@ -293,7 +318,7 @@ export function createMaterialUse({ pool, memory }) {
             milestone_id,
             reference: ref,
             request_hash: digest,
-            status: body.type === 'Waste' ? 'Pending' : 'Recorded',
+            status: 'Pending',
             version: 1,
             note,
             created_by: user.id,
@@ -301,35 +326,7 @@ export function createMaterialUse({ pool, memory }) {
             created_at: new Date().toISOString(),
           };
           await insert('material_use_events', row, db);
-          if (body.type === 'Returned') {
-            const tx = {
-              id: randomUUID(),
-              project_id,
-              material_id: material.id,
-              transaction_date: event_date,
-              type: 'Return',
-              quantity: quantity(value),
-              unit_rate: issue.unit_rate || 0,
-              reference: 'RET-' + row.id,
-              party: issue.party || '',
-              destination: material.store_location || 'Site store',
-              remarks: 'Return against ' + issue.reference + ' · ' + note,
-              created_by: user.id,
-              created_by_name: user.name,
-              created_at: new Date().toISOString(),
-              usage_event_id: row.id,
-            };
-            await insert('material_transactions', tx, db);
-            await db.query('UPDATE material_use_events SET stock_movement_id=$1 WHERE id=$2', [
-              tx.id,
-              row.id,
-            ]);
-            await db.query('UPDATE materials SET stock=$1 WHERE id=$2', [
-              quantity(storeUnits(material, movements) + value),
-              material.id,
-            ]);
-          }
-          await history({ ...row, status: null }, 'Recorded', row.status, note, user, db);
+          await history({ ...row, status: null }, 'Submitted', row.status, note, user, db);
           await db.query('COMMIT');
           return { id: row.id };
         }
@@ -340,19 +337,19 @@ export function createMaterialUse({ pool, memory }) {
         let status;
         if (body.action === 'cancel') {
           if (event.status !== 'Pending' || event.created_by !== user.id)
-            fail('Only the submitter can cancel a pending waste record', 403);
+            fail('Only the submitter can cancel a pending material use record', 403);
           status = 'Cancelled';
         } else {
           if (!can(user, 'manage:material_use')) fail('Material review permission required', 403);
           if (['approve', 'reject'].includes(body.action)) {
-            if (event.type !== 'Waste' || event.status !== 'Pending')
-              fail('Only pending waste can be reviewed', 409);
+            if (event.status !== 'Pending')
+              fail('Only pending material use records can be reviewed', 409);
             if (event.created_by === user.id)
-              fail('Another authorised user must review this waste', 403);
+              fail('Another authorised user must review this material use record', 403);
             status = body.action === 'approve' ? 'Approved' : 'Rejected';
           } else if (body.action === 'reverse') {
             if (!['Recorded', 'Approved'].includes(event.status))
-              fail('Only recorded use, return or approved waste can be reversed', 409);
+              fail('Only recorded or approved material use can be reversed', 409);
             status = 'Reversed';
             if (event.type === 'Legacy accounted') {
               if (
@@ -400,6 +397,34 @@ export function createMaterialUse({ pool, memory }) {
               ]);
             }
           } else fail('Unsupported material use action');
+        }
+        if (status === 'Approved' && event.type === 'Returned') {
+          const tx = {
+            id: randomUUID(),
+            project_id,
+            material_id: material.id,
+            transaction_date: event.event_date,
+            type: 'Return',
+            quantity: event.quantity,
+            unit_rate: issue.unit_rate || 0,
+            reference: 'RET-' + event.id,
+            party: issue.party || '',
+            destination: material.store_location || 'Site store',
+            remarks: 'Return against ' + issue.reference + ' · ' + event.note,
+            created_by: user.id,
+            created_by_name: user.name,
+            created_at: new Date().toISOString(),
+            usage_event_id: event.id,
+          };
+          await insert('material_transactions', tx, db);
+          await db.query('UPDATE material_use_events SET stock_movement_id=$1 WHERE id=$2', [
+            tx.id,
+            event.id,
+          ]);
+          await db.query('UPDATE materials SET stock=$1 WHERE id=$2', [
+            quantity(storeUnits(material, movements) + materialUnits(event.quantity)),
+            material.id,
+          ]);
         }
         await db.query(
           'UPDATE material_use_events SET status=$1,version=version+1,reviewed_by=$2,reviewed_by_name=$3,reviewed_at=now(),review_note=$4 WHERE id=$5',

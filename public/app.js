@@ -1,5 +1,7 @@
-import { pageRoute, readNavigationRoute } from './navigation-state.js';
-import { openWorkspaceSearch } from './workspace-search-ui.js';
+import { formatAmount, formatNpr, formatQuantity } from './ui-utils.js';
+import { mountPortfolio } from './portfolio-review.js?v=project-views1';
+import { pageRoute, readNavigationRoute } from './navigation-state.js?v=procurement-nav1';
+import { openWorkspaceSearch } from './workspace-search-ui.js?v=site-advance-search1';
 import { openApprovalReminders } from './approval-reminders-ui.js';
 import { loadApprovalWorkflows } from './approval-workflows-ui.js';
 import { loadEmailSettings } from './email-settings-ui.js';
@@ -11,7 +13,18 @@ let pendingSearchDocument = null;
 import { mountPersonalDashboard } from './dashboard-customize.js';
 let dashboardLayout = null;
 let refreshGeneration = 0;
-import { createRegisterPage } from './register-page.js';
+let projectListOnly = false;
+let projectPortfolioView = 'register';
+let portfolioSummary = null;
+import { createRegisterPage } from './register-page.js?v=site-advance-search1';
+import {
+  bindExpenseFunding,
+  expenseFundingLabel,
+  expenseFundingSummary,
+  expensePaymentAction,
+  expensePaymentStatus,
+  openExpensePayment,
+} from './expense-funding-ui.js';
 const registerPage = createRegisterPage();
 const pagedTable = () => ({ 'Daily progress': 'daily_reports', Finance: 'expenses' })[page];
 let attentionItems = [];
@@ -25,8 +38,9 @@ import {
 import {
   notificationPanel,
   bindNotifications,
+  insuranceDeadlineMarkup,
   readNotifications,
-} from './notifications-ui.js?v=stagecompletion1';
+} from './notifications-ui.js?v=insurance-overdue1';
 import { stageFinish, stageDayCount, stageCalendars } from './stage-calendar.js?v=stagecompletion1';
 import { buildGanttModel, shiftDate } from './gantt.js?v=1';
 import { loadSystemBackups } from './system-backups-ui.js?v=postgreslive1';
@@ -35,7 +49,8 @@ import { loadSafety } from './safety-ui.js?v=machineretry1';
 import { loadQuality, selectQualitySection } from './quality-ui.js?v=lab1';
 import { loadCostReconciliation } from './cost-reconciliation-ui.js?v=commercialposition1';
 import { openLabourToday } from './labour-today.js?v=1';
-import { expenseReviewPanel, bindExpenseReview } from './expense-review-ui.js?v=1';
+import { expenseReviewPanel, bindExpenseReview } from './expense-review-ui.js?v=2';
+import { addPartyLookup } from './party-picker.js';
 import { selectSingleAssignments } from './assignment-defaults.js?v=1';
 import { openTask } from './tasks-ui.js?v=fielddrafts1';
 import { reportMediaInput, readReportFiles, openReport } from './reports-ui.js?v=machineretry1';
@@ -43,18 +58,28 @@ import {
   labourView,
   bindLabour,
   openWorkerDetail,
+  selectLabourSection,
   editWorkerProfile,
-} from './labour-ui.js?v=verificationhelp1';
+} from './labour-ui.js?v=phone-labour1';
 import {
   siteResourcesView,
   bindSiteResources,
   equipmentRequestsPanel,
   openEquipmentRecord,
   selectMaterialSection,
-} from './site-resources-ui.js?v=uiutils1';
+} from './site-resources-ui.js?v=site-fuel-refills1';
 import { controlsView, bindControls } from './project-controls-ui.js?v=uiutils1';
-import { procurementView, bindProcurement } from './procurement-ui.js?v=sourcing1';
-import { enhanceDataTables } from './data-tables.js?v=mobileproduction1';
+import {
+  procurementView,
+  bindProcurement,
+  materialRequestReviewAction,
+  canReviewSupplierAward,
+} from './procurement-ui.js?v=procurement-nav1';
+import {
+  enhanceDataTables,
+  prepareMobileTables,
+  revealTableRow,
+} from './data-tables.js?v=workspace-readability1';
 let projectDashboardState = readNavigationRoute(location.hash).project;
 let qualityData = { records: [] };
 let safetyData = { records: [] };
@@ -90,15 +115,23 @@ let procurementData = {
   can_order: false,
   can_receive: false,
 };
-import { securityView, bindSecurity } from './security-ui.js';
+import { securityView, bindSecurity } from './security-ui.js?v=head-office1';
+import { mountSiteAdvances } from './site-advances-ui.js?v=site-advance-search1';
+import { mountVehicleMonitoring } from './vehicle-monitoring-ui.js?v=office-equipment1';
 let securityData = { sessions: [], events: [], policy: { idle_minutes: 30, absolute_hours: 8 } };
-import { commerceView, bindCommerce, openBillRecord } from './commerce-ui.js?v=dailyexpenses1';
+import {
+  commerceView,
+  bindCommerce,
+  openBillRecord,
+  openEquipmentWorkBill,
+  selectAccountSection,
+} from './commerce-ui.js?v=bill-documents1';
 let commerceData = { parties: [], bills: [], payments: [], allocations: [] };
 import {
   staffTeamsView,
   openUserEditor,
   openUserPasswordReset,
-} from './user-access.js?v=adminpasswordreset1';
+} from './user-access.js?v=office-fleet-access1';
 let teamUsers = [],
   accessCatalog = {},
   staffTeamsTab = 'accounts';
@@ -122,8 +155,12 @@ let data = {},
   dashboardTo = '';
 let branding = { company_name: 'Nirman', tagline: 'CONSTRUCTION OS', logo: '' };
 const savedSidebar = localStorage.getItem('nirman-sidebar');
-const mobileViewport = Boolean(globalThis.matchMedia?.('(max-width:750px)').matches);
-let sidebarCollapsed = mobileViewport || savedSidebar === 'collapsed';
+const mobileViewport = globalThis.matchMedia?.('(max-width: 750px)');
+let sidebarCollapsed = Boolean(mobileViewport?.matches) || savedSidebar === 'collapsed';
+mobileViewport?.addEventListener('change', ({ matches }) => {
+  const register = document.querySelector('#project-register');
+  if (matches && register) register.open = true;
+});
 const icons = {
   grid: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
   projects: 'M3 7h7l2 2h9v11H3z M3 7V4h7l2 3',
@@ -152,9 +189,8 @@ const esc = (v) =>
     /[&<>"']/g,
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
   );
-const money = (v) =>
-  'NPR ' + new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 }).format(v);
-const crore = (v) => (v / 10000000).toFixed(2) + ' Cr';
+const money = formatNpr;
+const crore = (v) => formatAmount(v / 10000000) + ' Cr';
 const date = (v) => String(v || '').slice(0, 10);
 const today = () =>
   new Intl.DateTimeFormat('en-CA', {
@@ -170,7 +206,12 @@ const fieldDrafts = installFieldDrafts({
   root: document.querySelector('#modal-root'),
   user: () => session.user,
 });
-const offlineField = createOfflineField({ toast, refresh });
+const offlineField = createOfflineField({
+  toast,
+  refresh,
+  projectName: (id) => (id ? pname(id) : ''),
+  openReceipt: (path, id) => (path === 'tasks' ? viewTask(id) : viewReport(id)),
+});
 async function api(path, method = 'GET', body) {
   const draft = fieldDrafts.capture(path, method);
   if (draft?.submission_id) body = { ...body, submission_id: draft.submission_id };
@@ -187,7 +228,7 @@ async function api(path, method = 'GET', body) {
       const response = await r.json();
       if (!r.ok) {
         if (r.status === 401 && path !== 'login' && session.user) {
-          signOutView();
+          signOutView(false, true);
           toast('Session ended. Please sign in again.');
         }
         throw Error(response.error);
@@ -244,7 +285,16 @@ const navPrimary = [
   ['Daily progress', 'report'],
   ['Tasks', 'tasks'],
   ['Approvals', 'check'],
+  ['Site advances', 'finance'],
 ];
+const procurementSubpages = [
+  ['Purchase orders', 'report', 'PO'],
+  ['Goods receipts', 'check', 'Receipt'],
+];
+const isProcurementSubpage = (name) => procurementSubpages.some(([subpage]) => name === subpage);
+const isProcurementPage = (name) => name === 'Procurement' || isProcurementSubpage(name);
+let procurementNavExpanded = isProcurementPage(page);
+
 const navGroups = [
   [
     'Site operations',
@@ -252,6 +302,7 @@ const navGroups = [
       ['Labour & attendance', 'labour'],
       ['Materials', 'materials'],
       ['Equipment', 'equipment'],
+      ['Vehicle monitoring', 'equipment'],
       ['Procurement', 'materials'],
       ['Quality & inspections', 'check'],
       ['Safety & risks', 'check'],
@@ -277,6 +328,7 @@ const navGroups = [
   ],
 ];
 function pageAllowed(name) {
+  if (isProcurementSubpage(name)) return pageAllowed('Procurement');
   if (['Dashboard', 'Profile'].includes(name)) return true;
   if (name === 'Settings') return session.user?.role === 'director';
   const any = (...permissions) => permissions.some(uiCan);
@@ -316,6 +368,8 @@ function pageAllowed(name) {
         'receive:goods',
         'record:material_use',
         'manage:material_use',
+        'record:stock_counts',
+        'approve:stock_counts',
         'request:stock_use',
         'issue:stock_use',
         'create:procurement',
@@ -333,6 +387,7 @@ function pageAllowed(name) {
         'submit:equipment_logs',
         'approve:equipment_logs',
       ),
+    'Vehicle monitoring': () => any('view:vehicle_monitoring', 'manage:vehicle_trackers'),
     Procurement: () =>
       any(
         'request:stock_use',
@@ -353,6 +408,10 @@ function pageAllowed(name) {
         'prepare:client_certificates',
         'approve:client_certificates',
       ),
+    'Site advances': () =>
+      session.user?.role === 'project_manager' ||
+      (session.user?.head_office_accounts && uiCan('view:commerce')) ||
+      any('issue:site_advances', 'approve:site_advances'),
     Accounts: () => uiCan('view:commerce'),
     Finance: () => uiCan('view:expenses'),
     'Cash forecasting': () => uiCan('view:project_costs'),
@@ -361,16 +420,30 @@ function pageAllowed(name) {
   };
   return rules[name]?.() ?? false;
 }
-function navButton([name, iconName], pending) {
-  return `<button class="nav-item ${page === name ? 'active' : ''}" data-page="${name}" title="${name}" aria-label="${name}">${icon(iconName)}<span class="nav-text">${name}</span>${name === 'Approvals' && pending ? `<span class="count">${pending}</span>` : ''}</button>`;
+function navButton([name, iconName, label = name], pending) {
+  return `<button class="nav-item ${page === name ? 'active' : ''}" data-page="${name}" title="${name}" aria-label="${label}"${page === name ? ' aria-current="page"' : ''}>${icon(iconName)}<span class="nav-text">${label}</span>${name === 'Approvals' && pending ? `<span class="count">${pending}</span>` : ''}</button>`;
 }
 function sidebarNav(pending) {
+  const activeItem = isProcurementPage(page) ? 'Procurement' : page;
   const primary = navPrimary.filter(([name]) => pageAllowed(name)),
     groups = navGroups
       .map(([label, items]) => [label, items.filter(([name]) => pageAllowed(name))])
       .filter(([, items]) => items.length);
-  return `<div class="nav-label">WORKSPACE</div><nav class="sidebar-nav">${primary.map((item) => navButton(item, pending)).join('')}${groups.map(([label, items]) => `<details class="nav-group" ${items.some(([name]) => name === page) ? 'open' : ''}><summary><span>${label}</span><i aria-hidden="true">⌄</i></summary><div class="nav-group-items">${items.map((item) => navButton(item, pending)).join('')}</div></details>`).join('')}</nav>`;
+  const groupItem = (item) =>
+    item[0] === 'Procurement'
+      ? `<div class="procurement-nav"><div class="procurement-nav-row">${navButton(item, pending)}
+          <button type="button" class="procurement-nav-toggle" data-procurement-nav-toggle aria-label="Procurement sections" aria-expanded="${procurementNavExpanded}" aria-controls="procurement-nav-sections"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m4 6 4 4 4-4"/></svg></button>
+        </div><div class="procurement-nav-sections" id="procurement-nav-sections" ${procurementNavExpanded ? '' : 'hidden'}>${procurementSubpages.map((subpage) => navButton(subpage, pending)).join('')}</div></div>`
+      : navButton(item, pending);
+  return `<div class="nav-label">WORKSPACE</div><nav class="sidebar-nav">${primary.map((item) => navButton(item, pending)).join('')}${groups.map(([label, items]) => `<details class="nav-group" ${items.some(([name]) => name === activeItem) ? 'open' : ''}><summary><span>${label}</span><i aria-hidden="true">⌄</i></summary><div class="nav-group-items">${items.map(groupItem).join('')}</div></details>`).join('')}</nav>`;
 }
+const companyAccounting = () =>
+  session.user?.role === 'director' || session.user?.head_office_accounts === true;
+const canConfirmExpensePayment = () => companyAccounting() && uiCan('create:payments');
+const expenseReviewAvailable = (row) =>
+  row.funding_source !== 'site_advance' &&
+  (row.funding_source !== 'head_office' || companyAccounting());
+
 function pendingApprovalCounts() {
   const userId = session.user?.id,
     commercialRows = [
@@ -392,17 +465,15 @@ function pendingApprovalCounts() {
     commercial_reviews: commercialRows.filter(
       (row) => row.status === 'Pending' && row.submitted_by !== userId,
     ).length,
-    supplier_awards:
-      uiCan('approve:sourcing') && uiCan('view:resource_costs')
-        ? (procurementData.rfqs || []).filter(
-            (rfq) => rfq.status === 'Pending Award' && rfq.recommended_by !== userId,
-          ).length
-        : 0,
+    supplier_awards: (procurementData.rfqs || []).filter((rfq) =>
+      canReviewSupplierAward(rfq, procurementData, session.user),
+    ).length,
     expenses: uiCan('approve:expenses')
       ? (data.expenses || []).filter(
           (row) =>
             row.status === 'Pending' &&
             row.submitted_by !== userId &&
+            expenseReviewAvailable(row) &&
             (!row.approval_flow || row.approval_flow.can_review),
         ).length
       : 0,
@@ -415,19 +486,15 @@ function pendingApprovalCounts() {
         ).length
       : 0,
     fuel_requests: uiCan('approve:equipment_logs')
-      ? (resourceData.equipment_fuel_requests || []).filter(
-          (row) => row.status === 'Pending' && row.requested_by !== userId,
-        ).length
+      ? (resourceData.equipment_fuel_requests || []).filter((row) => row.can_approve).length
       : 0,
     maintenance_requests: uiCan('approve:equipment_logs')
-      ? (resourceData.equipment_maintenance_requests || []).filter(
-          (row) => row.status === 'Pending' && row.requested_by !== userId,
-        ).length
+      ? (resourceData.equipment_maintenance_requests || []).filter((row) => row.can_approve).length
       : 0,
     expense_verification: uiCan('approve:equipment_logs')
       ? [
           ...(resourceData.equipment_fuel_requests || []).filter(
-            (row) => row.status === 'Fulfilled',
+            (row) => row.status === 'Fulfilled' && !row.stock_movement_id,
           ),
           ...(resourceData.equipment_maintenance_requests || []).filter(
             (row) => row.status === 'Completed',
@@ -439,15 +506,8 @@ function pendingApprovalCounts() {
               ?.bill_id,
         ).length
       : 0,
-    material_requests: (procurementData.requests || []).filter(
-      (request) =>
-        (request.status === 'Pending Verification' &&
-          uiCan('verify:procurement') &&
-          request.submitted_by !== userId) ||
-        (request.status === 'Head Office Review' &&
-          uiCan('approve:procurement') &&
-          request.submitted_by !== userId &&
-          request.verified_by !== userId),
+    material_requests: (procurementData.requests || []).filter((request) =>
+      materialRequestReviewAction(request, procurementData, session.user),
     ).length,
   };
 }
@@ -468,7 +528,79 @@ function render() {
         .map((x) => x[0])
         .join('')
         .slice(0, 2),
-    )}</span><div><strong>${esc(session.user.name)}</strong><small>${esc(session.user.role.replaceAll('_', ' '))}</small></div></div><button type="button" data-page="Profile">${icon('staff')}<span><strong>My profile</strong><small>Personal details and security</small></span></button>${pageAllowed('Settings') ? `<button type="button" data-page="Settings">${icon('settings')}<span><strong>Settings & access</strong><small>Company settings and recovery</small></span></button>` : ''}<button type="button" id="account-logout" class="account-logout"><span class="account-logout-icon">↗</span><span><strong>Log out</strong><small>End this session securely</small></span></button></div></details></div></header><div class="content">${session.mode === 'demo' ? '<div class="demo-banner">◉ &nbsp; Demo workspace · Accounts saved locally <span>Other demo records reset on restart</span></div>' : ''}${page === 'Dashboard' ? '<div id="personal-dashboard">' + dashboardForUser() + attendanceDashboard({ records: labourData, projects: data.projects, can: uiCan, day: today() }) + attentionRequiredHtml() + '</div>' : page === 'Projects' ? (projectDashboardState ? '<div id="project-dashboard-host"></div>' : projectsView()) : page === 'Labour & attendance' ? labourView({ records: labourData, groups: data.attendance, projects: data.projects, branding, can: uiCan, api, render, modal, close, refresh, toast, enhanceDataTables, csrf: session.csrf_token }) : page === 'Materials' || page === 'Equipment' ? siteResourcesView({ page, records: resourceData, projects: data.projects, can: uiCan, user: session.user, procurement: procurementData }) : page === 'Safety & risks' ? '<section id="safety-host"></section>' : page === 'Quality & inspections' ? '<section id="quality-host"></section>' : page === 'Profile' ? securityView({ user: session.user, ...securityData }) : page === 'Settings' ? settingsView() : page === 'Accounts' ? commerceView({ user: session.user, records: { ...commerceData, expenses: data.expenses || [] }, projects: data.projects, branding, can: uiCan, api, render, modal, close, refresh, toast }) : recordsView()}<footer class="footer"><span>© ${new Date().getFullYear()} ${esc(branding.company_name)} · Built for the way Nepal builds.</span><span>${session.mode === 'demo' ? 'Demo mode' : 'Connected to PostgreSQL'} &nbsp; · &nbsp; All amounts in NPR</span></footer></div></main></div>`;
+    )}</span><div><strong>${esc(session.user.name)}</strong><small>${esc(session.user.head_office_accounts ? 'Head Office Accountant' : session.user.role.replaceAll('_', ' '))}</small></div></div><button type="button" data-page="Profile">${icon('staff')}<span><strong>My profile</strong><small>Personal details and security</small></span></button>${pageAllowed('Settings') ? `<button type="button" data-page="Settings">${icon('settings')}<span><strong>Settings & access</strong><small>Company settings and recovery</small></span></button>` : ''}<button type="button" id="field-sync-menu">Field sync and receipts</button><button type="button" id="account-logout" class="account-logout"><span class="account-logout-icon">↗</span><span><strong>Log out</strong><small>End this session securely</small></span></button></div></details></div></header><div class="content">${session.mode === 'demo' ? '<div class="demo-banner">◉ &nbsp; Demo workspace · Accounts saved locally <span>Other demo records reset on restart</span></div>' : ''}${
+      page === 'Dashboard'
+        ? '<div id="personal-dashboard">' +
+          dashboardForUser() +
+          attendanceDashboard({
+            records: labourData,
+            projects: data.projects,
+            can: uiCan,
+            day: today(),
+          }) +
+          attentionRequiredHtml() +
+          '</div>' +
+          (pageAllowed('Vehicle monitoring') ? '<section id="vehicle-dashboard"></section>' : '')
+        : page === 'Projects'
+          ? projectDashboardState
+            ? '<div id="project-dashboard-host"></div>'
+            : projectsView()
+          : page === 'Labour & attendance'
+            ? labourView({
+                records: labourData,
+                groups: data.attendance,
+                projects: data.projects,
+                branding,
+                can: uiCan,
+                api,
+                render,
+                modal,
+                close,
+                refresh,
+                toast,
+                enhanceDataTables,
+                csrf: session.csrf_token,
+              })
+            : page === 'Materials' || page === 'Equipment'
+              ? siteResourcesView({
+                  page,
+                  records: resourceData,
+                  projects: data.projects,
+                  can: uiCan,
+                  user: session.user,
+                  procurement: procurementData,
+                })
+              : page === 'Safety & risks'
+                ? '<section id="safety-host"></section>'
+                : page === 'Quality & inspections'
+                  ? '<section id="quality-host"></section>'
+                  : page === 'Vehicle monitoring'
+                    ? '<section id="vehicle-monitoring"><div class="page-heading"><h1>Vehicle monitoring</h1></div><p role="status">Loading GPS status…</p></section>'
+                    : page === 'Site advances'
+                      ? '<section id="site-advances"><div class="page-heading"><h1>Site advances</h1></div><p role="status">Loading site advances…</p></section>'
+                      : page === 'Profile'
+                        ? securityView({ user: session.user, ...securityData })
+                        : page === 'Settings'
+                          ? settingsView()
+                          : page === 'Accounts'
+                            ? commerceView({
+                                user: session.user,
+                                records: { ...commerceData, expenses: data.expenses || [] },
+                                projects: data.projects,
+                                branding,
+                                can: uiCan,
+                                api,
+                                render,
+                                modal,
+                                close,
+                                refresh,
+                                toast,
+                                onUpdate: (updated) => {
+                                  commerceData = updated;
+                                },
+                              })
+                            : recordsView()
+    }<footer class="footer"><span>© ${new Date().getFullYear()} ${esc(branding.company_name)} · Built for the way Nepal builds.</span><span>${session.mode === 'demo' ? 'Demo mode' : 'Connected to PostgreSQL'} &nbsp; · &nbsp; All amounts in NPR</span></footer></div></main></div>`;
   if (page === 'Dashboard')
     mountPersonalDashboard({
       root: document.querySelector('#personal-dashboard'),
@@ -482,11 +614,49 @@ function render() {
         render();
       },
     });
-  bind();
+  const pageReady = bind();
+  const syncMenu = document.querySelector('#field-sync-menu');
+  if (syncMenu) syncMenu.onclick = () => offlineField.open();
+  if (page === 'Projects' && !projectDashboardState) {
+    const portfolio = document.querySelector('.project-portfolio');
+    const register = portfolio.querySelector('#project-register');
+    const review = portfolio.querySelector('#portfolio-review');
+    const views = portfolio.querySelectorAll('[data-portfolio-view]');
+    views.forEach((button) => {
+      button.onclick = () => {
+        projectPortfolioView = button.dataset.portfolioView;
+        portfolio.dataset.activeView = projectPortfolioView;
+        if (projectPortfolioView === 'register') register.open = true;
+        views.forEach((view) => {
+          view.setAttribute('aria-pressed', String(view === button));
+        });
+      };
+    });
+    mountPortfolio(review, {
+      api,
+      openProject: openProjectWorkspace,
+      openSource: openNotification,
+      toast,
+      search,
+      filter,
+      context: {
+        projects: data.projects,
+        can: uiCan,
+        refresh,
+        summary: portfolioSummary,
+        updateSummary: (s) => {
+          portfolioSummary = s;
+        },
+      },
+    }).catch((error) => {
+      review.textContent = error.message;
+    });
+  }
   if (page === 'Projects' && projectDashboardState) {
     const state = projectDashboardState;
-    openProjectWorkspace(state.id, state.selected, state.from, state.to);
+    return openProjectWorkspace(state.id, state.selected, state.from, state.to);
   }
+  return pageReady;
 }
 function uiCan(permission) {
   return (
@@ -496,7 +666,12 @@ function uiCan(permission) {
 }
 function heading(title, sub, action = '', label = '') {
   action = action && uiCan('create:' + action) ? action : '';
-  return `<div class="page-heading"><div><h1>${title}</h1><p class="sub">${sub}</p></div><details class="page-action-menu" ${typeof matchMedia !== 'function' || !matchMedia('(max-width: 750px)').matches ? 'open' : ''}><summary>Actions</summary><div class="actions"><button class="btn secondary" id="export">${icon('download')}Export report</button>${action ? `<button class="btn" data-create="${action}">${icon('plus')}${label}</button>` : ''}</div></details></div>`;
+  const add = action
+    ? `<button class="btn" data-create="${action}">${icon('plus')}${label}</button>`
+    : '';
+  const expenseAction = action === 'expenses';
+  const actions = `<details class="page-action-menu" ${typeof matchMedia !== 'function' || !matchMedia('(max-width: 750px)').matches ? 'open' : ''}><summary>Actions</summary><div class="actions"><button class="btn secondary" id="export">${icon('download')}Export report</button>${expenseAction ? '' : add}</div></details>`;
+  return `<div class="page-heading"><div><h1>${title}</h1><p class="sub">${sub}</p></div>${expenseAction ? `<div class="actions">${add}${actions}</div>` : actions}</div>`;
 }
 function stat(label, value, foot, i) {
   const labour = i === 'labour' && label.toLowerCase().includes('labour') && uiCan('view:labour'),
@@ -506,13 +681,8 @@ function stat(label, value, foot, i) {
 }
 function contractValueBreakdownHtml(projects) {
   if (!uiCan('view:project_values')) return '';
-  const total = projects.reduce((n, p) => n + Number(p.budget || 0), 0),
-    currency = (v) =>
-      'NPR ' +
-      new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(
-        Number(v || 0),
-      );
-  return `<div class="modal-header"><div><h2>Contract value by project</h2><p>${projects.length} assigned project${projects.length === 1 ? '' : 's'}</p></div><button type="button" data-close aria-label="Close contract values">×</button></div><div class="detail-body contract-value-body"><div class="summary-note"><span>Total portfolio contract value</span><strong>${currency(total)}</strong></div><div class="table-wrap"><table class="mobile-record-table"><thead><tr><th>Project</th><th>Contract code</th><th>Location</th><th>Contract value</th><th>Share of total</th></tr></thead><tbody>${projects.map((p) => `<tr><td data-label="Project"><strong>${esc(p.name)}</strong><small>${esc(p.type || '')}</small></td><td data-label="Contract code">${esc(p.code || '—')}</td><td data-label="Location">${esc(p.location || p.district || '—')}</td><td data-label="Contract value"><strong>${currency(p.budget)}</strong></td><td data-label="Share of total">${total > 0 ? ((Number(p.budget || 0) / total) * 100).toFixed(1) : '0.0'}%</td></tr>`).join('') || '<tr><td colspan="5" class="empty">No assigned projects.</td></tr>'}</tbody></table></div></div><div class="modal-footer"><button type="button" class="btn secondary" data-close>Close</button></div>`;
+  const total = projects.reduce((n, p) => n + Number(p.budget || 0), 0);
+  return `<div class="modal-header"><div><h2>Contract value by project</h2><p>${projects.length} assigned project${projects.length === 1 ? '' : 's'}</p></div><button type="button" data-close aria-label="Close contract values">×</button></div><div class="detail-body contract-value-body"><div class="summary-note"><span>Total portfolio contract value</span><strong>${formatNpr(total)}</strong></div><div class="table-wrap"><table><thead><tr><th>Project</th><th>Contract code</th><th>Location</th><th>Contract value</th><th>Share of total</th></tr></thead><tbody>${projects.map((p) => `<tr><td data-label="Project"><strong>${esc(p.name)}</strong><small>${esc(p.type || '')}</small></td><td data-label="Contract code">${esc(p.code || '—')}</td><td data-label="Location">${esc(p.location || p.district || '—')}</td><td data-label="Contract value"><strong>${formatNpr(p.budget)}</strong></td><td data-label="Share of total">${total > 0 ? ((Number(p.budget || 0) / total) * 100).toFixed(1) : '0.0'}%</td></tr>`).join('') || '<tr><td colspan="5" class="empty">No assigned projects.</td></tr>'}</tbody></table></div></div><div class="modal-footer"><button type="button" class="btn secondary" data-close>Close</button></div>`;
 }
 function openContractValueBreakdown() {
   if (!uiCan('view:project_values')) return;
@@ -592,7 +762,7 @@ function fieldEquipmentDashboard() {
       .slice(0, 10)
       .map((l) => {
         const x = machine(l.equipment_id);
-        return `<article class="dashboard-activity-item"><span class="activity-bullet"></span><div><small class="activity-kind">${esc(l.status)} · ${date(l.log_date)}</small><strong>${esc(x?.name || 'Equipment')}</strong><p>${esc(l.work_description || 'No work note')} · ${esc(l.fuel_quantity)} L fuel</p>${badge(l.approval_status || 'Approved')}${l.reviewed_by_name ? `<small>Reviewed by ${esc(l.reviewed_by_name)}</small>` : ''}</div></article>`;
+        return `<article class="dashboard-activity-item"><span class="activity-bullet"></span><div><small class="activity-kind">${esc(l.status)} · ${date(l.log_date)}</small><strong>${esc(x?.name || 'Equipment')}</strong><p>${esc(l.work_description || 'No work note')} · ${formatQuantity(l.fuel_quantity)} L fuel</p>${badge(l.approval_status || 'Approved')}${l.reviewed_by_name ? `<small>Reviewed by ${esc(l.reviewed_by_name)}</small>` : ''}</div></article>`;
       })
       .join('') || '<div class="empty">No logs submitted yet.</div>'
   }</div></div></aside></div>`;
@@ -615,7 +785,7 @@ function legacyDashboard() {
         .filter((a) => date(a.work_date) === today())
         .reduce((s, a) => s + Number(a.workers), 0);
   const pending = data.daily_reports.filter((a) => a.status === 'Pending');
-  return `${heading('A clear view. Every site.', 'Your projects, people, and progress — all in one place.', 'daily_reports', 'Add daily report')}<div class="stats">${stat('Active projects', ps.length, `<b>${new Set(ps.map((p) => p.province)).size} provinces</b> across Nepal`, 'projects')}${valueAccess ? stat('Total contract value', crore(contractTotal), `<b>NPR</b> portfolio contract value`, 'finance') : stat('Projects on track', ps.filter((p) => p.status === 'On track').length, 'Operational health across assigned projects', 'check')}${stat('Labour on site today', workers, `<b>${individualToday.length || data.attendance.filter((a) => date(a.work_date) === today()).length} entries</b> ${individualToday.length ? 'individual attendance' : 'group estimates'}`, 'labour')}${stat('Overall physical progress', Math.round(portfolioProgress) + '%', valueAccess && contractTotal > 0 ? 'Weighted by contract value' : 'Average across assigned projects', 'report')}</div><div class="grid-main"><div><div class="card"><div class="card-head"><div><h2>Project performance</h2><p>Actual physical progress against planned targets</p></div><div class="legend"><span><i style="background:#315c43"></i>Actual</span><span><i style="background:#d9bc80"></i>Planned</span></div></div><div class="chart">${chart()}</div><div class="chart-labels">${ps.map((p) => `<span>${esc(p.district)}</span>`).join('')}</div><div style="height:17px"></div></div><div class="project-area"><div class="section-toolbar"><h2>Project portfolio <span>${ps.length} projects</span></h2><button class="linkbutton" data-page="Projects">View all projects &nbsp; →</button></div><div class="card">${projectsTable(ps.slice(0, 4))}</div></div></div><aside class="rail"><div class="card"><div class="card-head"><h2>Portfolio health</h2><span style="color:#9cab98;font-size:10px">Live overview</span></div><div class="overview"><div class="ring" style="background:${ringStyle()}"><div class="ring-inner">${ps.length}<span>Active projects</span></div></div>${[
+  return `${heading('A clear view. Every site.', 'Your projects, people, and progress — all in one place.', 'daily_reports', 'Add daily report')}<div class="stats">${stat('Active projects', ps.length, `<b>${new Set(ps.map((p) => p.province)).size} provinces</b> across Nepal`, 'projects')}${valueAccess ? stat('Total contract value', crore(contractTotal), `<b>NPR</b> portfolio contract value`, 'finance') : stat('Projects on track', ps.filter((p) => p.status === 'On track').length, 'Operational health across assigned projects', 'check')}${stat('Labour on site today', workers, `<b>${individualToday.length || data.attendance.filter((a) => date(a.work_date) === today()).length} entries</b> ${individualToday.length ? 'individual attendance' : 'group estimates'}`, 'labour')}${stat(valueAccess && contractTotal > 0 ? 'Value-weighted progress' : 'Mean project progress', Math.round(portfolioProgress) + '%', valueAccess && contractTotal > 0 ? 'Weighted by contract value' : 'Average across assigned projects', 'report')}</div><div class="grid-main"><div><div class="card"><div class="card-head"><div><h2>Project performance</h2><p>Actual physical progress against planned targets</p></div><div class="legend"><span><i style="background:#315c43"></i>Actual</span><span><i style="background:#d9bc80"></i>Planned</span></div></div>${projectProgressChart(ps)}<div style="height:17px"></div></div><div class="project-area"><div class="section-toolbar"><h2>Project portfolio <span>${ps.length} projects</span></h2><button class="linkbutton" data-page="Projects">View all projects &nbsp; →</button></div><div class="card">${projectsTable(ps.slice(0, 4))}</div></div></div><aside class="rail"><div class="card"><div class="card-head"><h2>Portfolio health</h2><span style="color:#9cab98;font-size:10px">Live overview</span></div><div class="overview"><div class="ring" style="background:${ringStyle()}"><div class="ring-inner">${ps.length}<span>Active projects</span></div></div>${[
     ['On track', '#325c46'],
     ['At risk', '#dfb361'],
     ['Delayed', '#ce7c67'],
@@ -638,7 +808,7 @@ function legacyDashboard() {
     .filter((m) => Number(m.stock) < Number(m.minimum))
     .map(
       (m) =>
-        `<div class="activity-row"><span class="activity-bullet" style="background:#d5aa5e"></span><div><p>${esc(m.name)} is below minimum stock</p><small>${esc(pname(m.project_id))} · ${m.stock} ${esc(m.unit)} remaining</small></div></div>`,
+        `<div class="activity-row"><span class="activity-bullet" style="background:#d5aa5e"></span><div><p>${esc(m.name)} is below minimum stock</p><small>${esc(pname(m.project_id))} · ${formatQuantity(m.stock)} ${esc(m.unit)} remaining</small></div></div>`,
     )
     .join('')}${data.equipment
     .filter((e) => e.status === 'Maintenance')
@@ -1001,7 +1171,7 @@ function dashboardWithFilters() {
     period = filtered
       ? `${dashboardFrom || 'Project start'} to ${dashboardTo || 'Project end'}`
       : 'Today / current portfolio';
-  return `${heading('A clear view. Every site.', 'Your projects, people, and progress — all in one place.', 'daily_reports', 'Add daily report')}<div class="stats">${stat('Active projects', ps.length, `<b>${new Set(ps.map((p) => p.province)).size} provinces</b> across Nepal`, 'projects')}${valueAccess ? stat('Total contract value', crore(contractTotal), `<b>NPR</b> portfolio contract value`, 'finance') : stat('Projects on track', ps.filter((p) => p.status === 'On track').length, 'Operational health across assigned projects', 'check')}${stat(filtered ? 'Labour in selected period' : 'Labour on site today', workers, `<b>${individual.length || groups.length} entries</b> ${individual.length ? 'individual attendance' : 'group estimates'}`, 'labour')}${stat('Overall physical progress', Math.round(portfolioProgress) + '%', valueAccess && contractTotal > 0 ? 'Current progress weighted by contract value' : 'Current average across filtered projects', 'report')}</div>${executiveAnalytics(ps)}${projectRiskWatchlist(ps)}${projectHealthSnapshot(ps)}<div class="grid-main"><div><div class="card"><div class="card-head"><div><h2>Project performance</h2><p>Actual progress against plan · Project rows identify calculated or recorded progress</p></div><div class="legend"><span><i style="background:#315c43"></i>Actual</span><span><i style="background:#d9bc80"></i>Planned</span></div></div><div class="chart">${chartFor(ps)}</div><div class="chart-labels">${ps.map((p) => `<span>${esc(p.district)}</span>`).join('')}</div><div style="height:17px"></div></div><div class="project-area"><div class="section-toolbar"><h2>Project portfolio <span>${ps.length} projects</span></h2><button class="linkbutton" data-page="Projects">View all projects &nbsp; →</button></div><div class="card">${projectsTable(ps)}</div></div></div><aside class="rail"><div class="card"><div class="card-head"><h2>Portfolio health</h2><span style="color:#9cab98;font-size:10px">${esc(period)}</span></div><div class="overview"><div class="ring" style="background:${ring}"><div class="ring-inner">${ps.length}<span>Projects</span></div></div>${[
+  return `${heading('A clear view. Every site.', 'Your projects, people, and progress — all in one place.', 'daily_reports', 'Add daily report')}<div class="stats">${stat('Active projects', ps.length, `<b>${new Set(ps.map((p) => p.province)).size} provinces</b> across Nepal`, 'projects')}${valueAccess ? stat('Total contract value', crore(contractTotal), `<b>NPR</b> portfolio contract value`, 'finance') : stat('Projects on track', ps.filter((p) => p.status === 'On track').length, 'Operational health across assigned projects', 'check')}${stat(filtered ? 'Labour in selected period' : 'Labour on site today', workers, `<b>${individual.length || groups.length} entries</b> ${individual.length ? 'individual attendance' : 'group estimates'}`, 'labour')}${stat(valueAccess && contractTotal > 0 ? 'Value-weighted progress' : 'Mean project progress', Math.round(portfolioProgress) + '%', valueAccess && contractTotal > 0 ? 'Current progress weighted by contract value' : 'Current average across filtered projects', 'report')}</div>${executiveAnalytics(ps)}${projectRiskWatchlist(ps)}${projectHealthSnapshot(ps)}<div class="grid-main"><div><div class="card"><div class="card-head"><div><h2>Project performance</h2><p>Current progress against current plan · Date filters select overlapping projects</p></div><div class="legend"><span><i style="background:#315c43"></i>Actual</span><span><i style="background:#d9bc80"></i>Planned</span></div></div>${projectProgressChart(ps)}<div style="height:17px"></div></div><div class="project-area"><div class="section-toolbar"><h2>Project portfolio <span>${ps.length} projects</span></h2><button class="linkbutton" data-page="Projects">View all projects &nbsp; →</button></div><div class="card">${projectsTable(ps)}</div></div></div><aside class="rail"><div class="card"><div class="card-head"><h2>Portfolio health</h2><span style="color:#9cab98;font-size:10px">Current status · ${esc(period)}</span></div><div class="overview"><div class="ring" style="background:${ring}"><div class="ring-inner">${ps.length}<span>Projects</span></div></div>${[
     ['On track', '#325c46'],
     ['At risk', '#dfb361'],
     ['Delayed', '#ce7c67'],
@@ -1016,7 +1186,7 @@ function dashboardWithFilters() {
     .filter((m) => ps.some((p) => p.id === m.project_id) && Number(m.stock) < Number(m.minimum))
     .map(
       (m) =>
-        `<div class="activity-row"><span class="activity-bullet" style="background:#d5aa5e"></span><div><p>${esc(m.name)} is below minimum stock</p><small>${esc(pname(m.project_id))} · ${m.stock} ${esc(m.unit)} remaining</small></div></div>`,
+        `<div class="activity-row"><span class="activity-bullet" style="background:#d5aa5e"></span><div><p>${esc(m.name)} is below minimum stock</p><small>${esc(pname(m.project_id))} · ${formatQuantity(m.stock)} ${esc(m.unit)} remaining</small></div></div>`,
     )
     .join('')}${data.equipment
     .filter(
@@ -1059,6 +1229,13 @@ function expenseCategoryChart() {
     sum = totals.reduce((n, r) => n + r.approved + r.pending, 0);
   return `<div class="expense-chart-card card"><div class="card-head"><div><h2>Site expenses by category</h2><p>Approved and pending expense submissions${dashboardFrom || dashboardTo ? ' in the selected period' : ' across assigned projects'}</p></div><strong>${money(sum)}</strong></div><div class="expense-bars">${totals.map((r) => `<div class="expense-bar-row"><div class="expense-bar-label"><span>${esc(r.category)}</span><b>${money(r.approved + r.pending)}</b></div><div class="expense-bar-track" title="${esc(r.category)}: approved ${money(r.approved)}, pending ${money(r.pending)}"><i class="approved" style="width:${(r.approved / max) * 100}%"></i><i class="pending" style="width:${(r.pending / max) * 100}%"></i></div><small>Approved ${money(r.approved)} · Pending ${money(r.pending)}</small></div>`).join('') || '<div class="empty">No site expenses match this period.</div>'}</div><div class="expense-legend"><span><i class="approved"></i>Approved</span><span><i class="pending"></i>Pending</span><button class="linkbutton" data-page="Finance">Open finance →</button></div></div>`;
 }
+function projectProgressChart(projects) {
+  const progress = (label, value, type) => {
+    const percent = Math.min(100, Math.max(0, Number(value) || 0));
+    return `<label class="${type}"><span>${label} ${percent}%</span><meter min="0" max="100" value="${percent}"></meter></label>`;
+  };
+  return `<div class="chart">${chartFor(projects)}</div><div class="chart-labels">${projects.map((project) => `<span>${esc(project.district)}</span>`).join('')}</div><ul class="mobile-project-progress">${projects.map((project) => `<li><strong>${esc(project.name)}</strong>${progress('Actual', project.progress, 'actual')}${progress('Planned', project.planned, 'planned')}</li>`).join('') || '<li>No projects to compare.</li>'}</ul>`;
+}
 function chartFor(ps) {
   const w = 700;
   return `<svg viewBox="0 0 740 190" preserveAspectRatio="none" role="img" aria-label="Bar chart comparing each project's actual and planned completion percentages">${[0, 25, 50, 75, 100].map((v) => `<text x="0" y="${177 - v * 1.55}" fill="#a3ada0" font-size="9">${v}%</text><line x1="34" x2="735" y1="${173 - v * 1.55}" y2="${173 - v * 1.55}" stroke="#edf0e9" stroke-dasharray="3 4"/>`).join('')}${ps
@@ -1074,19 +1251,34 @@ function ringStyle() {
     b = a + (data.projects.filter((p) => p.status === 'At risk').length / n) * 100;
   return `conic-gradient(#325c46 0 ${a}%,#dfb361 ${a}% ${b}%,#ce7c67 ${b}% 100%)`;
 }
-function chart() {
-  const ps = data.projects,
-    w = 700,
-    h = 170;
-  return `<svg viewBox="0 0 740 190" preserveAspectRatio="none" role="img" aria-label="Bar chart comparing each project's actual and planned completion percentages">${[0, 25, 50, 75, 100].map((v) => `<text x="0" y="${177 - v * 1.55}" fill="#a3ada0" font-size="9">${v}%</text><line x1="34" x2="735" y1="${173 - v * 1.55}" y2="${173 - v * 1.55}" stroke="#edf0e9" stroke-dasharray="3 4"/>`).join('')}${ps
-    .map((p, i) => {
-      const x = 50 + i * (w / Math.max(ps.length, 1));
-      return `<rect x="${x}" y="${173 - p.progress * 1.55}" width="23" height="${p.progress * 1.55}" fill="#365e47" rx="3"/><rect x="${x + 29}" y="${173 - p.planned * 1.55}" width="23" height="${p.planned * 1.55}" fill="#e6d5af" rx="3"/>`;
-    })
-    .join('')}</svg>`;
-}
 function projectsTable(ps) {
-  return `<div class="table-wrap project-list-wrap"><table class="project-list-table"><thead><tr><th>Project name</th><th>Location</th><th>Progress</th>${uiCan('view:project_values') ? '<th>Contract value</th>' : ''}<th>Status</th><th></th></tr></thead><tbody>${ps.map((p) => `<tr data-date-from="${date(p.start_date)}" data-date-to="${date(p.end_date)}"><td class="project-list-name"><div class="project-name"><span class="project-symbol">${icon(p.type === 'Road' ? 'equipment' : p.type === 'Building' ? 'projects' : 'materials')}</span><div><button class="report-link" data-detail="${p.id}">${esc(p.name)}</button><small>${esc(p.code)} · ${esc(p.type)} · ${p.progress_source === 'work_packages' ? 'Progress from work packages' : 'Recorded progress'} · ${date(p.start_date)} to ${date(p.end_date)}</small></div></div></td><td data-label="Location">${esc(p.district)}<br><small>${esc(p.province)} Province</small></td><td data-label="Progress"><div class="progress-text"><span>${p.progress}%</span><span>/${p.planned}%</span></div><div class="progress"><div style="width:${Number(p.progress)}%"></div></div></td>${uiCan('view:project_values') ? `<td data-label="Contract value" style="white-space:nowrap">${crore(p.budget)}<br><small>NPR</small></td>` : ''}<td data-label="Status">${badge(p.status)}</td><td class="project-list-action"><button class="linkbutton" data-detail="${p.id}" aria-label="Open ${esc(p.name)}">Open workspace →</button></td></tr>`).join('') || '<tr><td colspan="6" class="empty">No projects match your filters.</td></tr>'}</tbody></table></div>`;
+  const showContractValue = uiCan('view:project_values');
+  const rows = ps.map((p) => {
+    const symbol =
+      p.type === 'Road' ? 'equipment' : p.type === 'Building' ? 'projects' : 'materials';
+    const progressSource =
+      p.progress_source === 'work_packages' ? 'Progress from work packages' : 'Recorded progress';
+    return `<tr data-date-from="${date(p.start_date)}" data-date-to="${date(p.end_date)}">
+      <td class="project-list-name"><div class="project-name">
+        <span class="project-symbol">${icon(symbol)}</span>
+        <div><button type="button" class="report-link" data-detail="${p.id}">${esc(p.name)}</button>
+          <small>${esc(p.code)} · ${esc(p.type)} · ${progressSource} · ${date(p.start_date)} to ${date(p.end_date)}</small></div>
+      </div></td>
+      <td data-label="Location">${esc(p.district)}<br><small>${esc(p.province)} Province</small></td>
+      <td class="project-list-progress" data-label="Progress">
+        <div class="progress-text"><span>${p.progress}% <small>actual</small></span><span>${p.planned}% <small>planned</small></span></div>
+        <div class="progress"><div style="width:${Number(p.progress)}%"></div></div>
+      </td>
+      ${showContractValue ? `<td data-label="Contract value">${crore(p.budget)}<br><small>NPR</small></td>` : ''}
+      <td data-label="Status">${badge(p.status)}</td>
+      <td class="project-list-action"><button type="button" class="linkbutton" data-detail="${p.id}" aria-label="Open ${esc(p.name)}">Open workspace →</button></td>
+    </tr>`;
+  });
+  const empty = `<tr><td colspan="${showContractValue ? 6 : 5}" class="empty">No projects match your filters.</td></tr>`;
+  return `<div class="table-wrap project-list-wrap"><table class="project-list-table">
+    <thead><tr><th>Project name</th><th>Location</th><th>Progress</th>${showContractValue ? '<th>Contract value</th>' : ''}<th>Status</th><th>Actions</th></tr></thead>
+    <tbody>${rows.join('') || empty}</tbody>
+  </table></div>`;
 }
 function filters() {
   return `<details class="record-filter-menu" ${search || filter || typeof matchMedia !== 'function' || !matchMedia('(max-width: 750px)').matches ? 'open' : ''}><summary>Search & filter ${search || filter ? '<small>Active</small>' : ''}</summary><div class="filter-row"><input id="search" placeholder="Search records…" aria-label="Search records" value="${esc(search)}"><select id="project-filter" aria-label="Filter by project"><option value="">All projects</option>${data.projects.map((p) => `<option value="${p.id}" ${filter === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></div></details>`;
@@ -1097,19 +1289,30 @@ function projectsView() {
       (!filter || p.id === filter) &&
       JSON.stringify(p).toLowerCase().includes(search.toLowerCase()),
   );
-  return `${heading('Project portfolio', 'Every road, every connection, every structure.', 'projects', 'New project')}<div class="section-toolbar"><h2>All projects <span>${ps.length} projects</span></h2>${filters()}</div><div class="card" id="records">${projectsTable(ps)}</div>`;
+  return `${heading('Project portfolio', 'Every road, every connection, every structure.', 'projects', 'New project')}
+    <div class="project-portfolio" data-active-view="${projectPortfolioView}">
+      <div class="section-toolbar"><h2>All projects <span>${ps.length} projects</span></h2>${filters()}</div>
+      <div class="project-portfolio-nav" role="group" aria-label="Project views">
+        <button type="button" data-portfolio-view="register" aria-controls="project-register" aria-pressed="${projectPortfolioView === 'register'}">Project register</button>
+        <button type="button" data-portfolio-view="review" aria-controls="portfolio-review" aria-pressed="${projectPortfolioView === 'review'}">Portfolio review</button>
+      </div>
+      <section class="card" id="portfolio-review" aria-live="polite">Loading portfolio review…</section>
+      <details id="project-register" ${mobileViewport?.matches ? 'open' : ''}><summary>Project register</summary><div class="card" id="records">${projectsTable(ps)}</div></details>
+    </div>`;
 }
 function recordsView() {
   return page === 'AI Assistant'
     ? aiChatView()
     : page === 'Project controls'
       ? controlsView({ records: controlsData, projects: data.projects, user: session.user })
-      : page === 'Procurement'
+      : isProcurementPage(page)
         ? procurementView({
             user: session.user,
             records: procurementData,
             projects: data.projects,
             materials: resourceData.materials,
+            section: isProcurementSubpage(page) ? page : null,
+            showDeliveryQueue: false,
           })
         : recordsViewBase();
 }
@@ -1154,8 +1357,8 @@ const config = {
 };
 function procurementApprovalInbox(kind) {
   if (kind === 'supplier_awards') {
-    const rows = (procurementData.rfqs || []).filter(
-      (rfq) => rfq.status === 'Pending Award' && rfq.recommended_by !== session.user.id,
+    const rows = (procurementData.rfqs || []).filter((rfq) =>
+      canReviewSupplierAward(rfq, procurementData, session.user),
     );
     return `<section class="approval-focus"><div class="section-toolbar"><div><h2>${rows.length} supplier award${rows.length === 1 ? '' : 's'} awaiting decision</h2><p class="sub">Compare the recommendation and commercial summary before approving.</p></div></div><div class="approval-review-list">${rows
       .map((rfq) => {
@@ -1167,22 +1370,17 @@ function procurementApprovalInbox(kind) {
       })
       .join('')}</div></section>`;
   }
-  const rows = (procurementData.requests || []).filter(
-    (request) =>
-      (request.status === 'Pending Verification' &&
-        uiCan('verify:procurement') &&
-        request.submitted_by !== session.user.id) ||
-      (request.status === 'Head Office Review' &&
-        uiCan('approve:procurement') &&
-        request.submitted_by !== session.user.id &&
-        request.verified_by !== session.user.id),
-  );
+  const rows = (procurementData.requests || [])
+    .map((request) => ({
+      request,
+      action: materialRequestReviewAction(request, procurementData, session.user),
+    }))
+    .filter(({ action }) => action);
   return `<section class="approval-focus"><div class="section-toolbar"><div><h2>${rows.length} material request${rows.length === 1 ? '' : 's'} awaiting decision</h2><p class="sub">Only requests assigned to your approval stage are shown.</p></div></div><div class="approval-review-list">${rows
-    .map((request) => {
+    .map(({ request, action }) => {
       const project = data.projects.find((item) => item.id === request.project_id),
-        action = request.status === 'Pending Verification' ? 'verify' : 'approve',
         actionLabel = action === 'verify' ? 'Verify & forward' : 'Head Office review';
-      return `<article class="card approval-review-card"><div class="approval-review-main"><div class="approval-review-title"><div><span class="approval-type">${action === 'verify' ? 'Project verification' : 'Head Office approval'}</span><h3>${esc(request.item_description)}</h3><p>${esc(request.request_no)} · ${esc(project?.name || 'Project')}</p></div>${badge(request.status)}</div><div class="approval-review-facts"><div><small>Requested quantity</small><strong>${esc(request.quantity)} ${esc(request.unit)}</strong></div>${request.verified_quantity ? `<div><small>Verified quantity</small><strong>${esc(request.verified_quantity)} ${esc(request.unit)}</strong></div>` : ''}<div><small>Required date</small><strong>${date(request.required_date)}</strong></div><div><small>Priority</small><strong>${esc(request.priority || 'Normal')}</strong></div><div><small>Requested by</small><strong>${esc(request.submitted_by_name)}</strong></div></div><div class="approval-review-note"><small>Purpose / specification</small><p>${esc(request.purpose || request.work_reference || 'No purpose entered')}${request.specification ? ` · ${esc(request.specification)}` : ''}</p></div></div><div class="approval-review-actions"><button class="btn" data-review-request="${request.id}:${action}">${actionLabel}</button><button class="linkbutton" data-demand-detail="${request.id}">View history</button></div></article>`;
+      return `<article class="card approval-review-card"><div class="approval-review-main"><div class="approval-review-title"><div><span class="approval-type">${action === 'verify' ? 'Project verification' : 'Head Office approval'}</span><h3>${esc(request.item_description)}</h3><p>${esc(request.request_no)} · ${esc(project?.name || 'Project')}</p></div>${badge(request.status)}</div><div class="approval-review-facts"><div><small>Requested quantity</small><strong>${formatQuantity(request.quantity)} ${esc(request.unit)}</strong></div>${request.verified_quantity ? `<div><small>Verified quantity</small><strong>${formatQuantity(request.verified_quantity)} ${esc(request.unit)}</strong></div>` : ''}<div><small>Required date</small><strong>${date(request.required_date)}</strong></div><div><small>Priority</small><strong>${esc(request.priority || 'Normal')}</strong></div><div><small>Requested by</small><strong>${esc(request.submitted_by_name)}</strong></div></div><div class="approval-review-note"><small>Purpose / specification</small><p>${esc(request.purpose || request.work_reference || 'No purpose entered')}${request.specification ? ` · ${esc(request.specification)}` : ''}</p></div></div><div class="approval-review-actions"><button class="btn" data-review-request="${request.id}:${action}">${actionLabel}</button><button class="linkbutton" data-demand-detail="${request.id}">View history</button></div></article>`;
     })
     .join('')}</div></section>`;
 }
@@ -1197,7 +1395,9 @@ function operationalApprovalCards(kind, rows) {
           facts: [
             [
               'Quantity',
-              record.quantity == null ? 'Not recorded' : `${record.quantity} ${record.unit}`,
+              record.quantity == null
+                ? 'Not recorded'
+                : `${formatQuantity(record.quantity)} ${record.unit}`,
             ],
             ['Workers', record.workers],
             ['Submitted by', record.submitted_by_name || record.updated_by_name || 'Site team'],
@@ -1221,6 +1421,8 @@ function operationalApprovalCards(kind, rows) {
           facts: [
             ['Amount', money(record.amount)],
             ['Category', record.category],
+            ['Funding', expenseFundingLabel(record)],
+            ...(record.payment_recipient ? [['Pay to', record.payment_recipient]] : []),
             ['Submitted by', record.submitted_by_name || 'Project team'],
             [
               'Approval stage',
@@ -1240,13 +1442,13 @@ function operationalApprovalCards(kind, rows) {
           title: machine?.name || 'Equipment fuel',
           subtitle: `${machine?.registration || 'No registration'} · ${pname(record.project_id)}`,
           facts: [
-            ['Requested fuel', `${record.requested_quantity} L`],
+            ['Requested fuel', `${formatQuantity(record.requested_quantity)} L`],
             ['Request date', date(record.request_date)],
             ['Requested by', record.requested_by_name || 'Site team'],
             ['Fuel source', record.destination || 'Not specified'],
           ],
           note: record.purpose || 'No purpose entered.',
-          actions: `<button class="btn" data-fuel-review="${record.id}:Approved:${record.requested_quantity}">Approve fuel</button><button class="btn secondary danger" data-fuel-review="${record.id}:Rejected:0">Reject</button>`,
+          actions: `<button class="btn" data-fuel-review="${record.id}:Approved:${record.requested_quantity}">Approve fuel</button>${record.requested_by === session.user.id ? '' : `<button class="btn secondary danger" data-fuel-review="${record.id}:Rejected:0">Reject</button>`}`,
         },
         equipment_logs: {
           type: 'Equipment daily log',
@@ -1265,7 +1467,7 @@ function operationalApprovalCards(kind, rows) {
           actions: `<button class="btn" data-equipment-approval="${record.id}:Approved">Approve log</button><button class="btn secondary danger" data-equipment-approval="${record.id}:Rejected">Reject</button>`,
         },
       }[kind];
-    return `<article class="card approval-review-card"><div class="approval-review-main"><div class="approval-review-title"><div><span class="approval-type">${esc(content.type)}</span><h3>${esc(content.title || 'Approval item')}</h3><p>${esc(content.subtitle)}</p></div>${badge('Pending')}</div><div class="approval-review-facts">${content.facts.map(([label, value]) => `<div><small>${esc(label)}</small><strong>${esc(value ?? 'Not recorded')}</strong></div>`).join('')}</div><div class="approval-review-note"><small>Review context</small><p>${esc(content.note)}</p></div></div><div class="approval-review-actions">${content.actions}</div></article>`;
+    return `<article class="card approval-review-card" data-record-id="${esc(record.id)}"><div class="approval-review-main"><div class="approval-review-title"><div><span class="approval-type">${esc(content.type)}</span><h3>${esc(content.title || 'Approval item')}</h3><p>${esc(content.subtitle)}</p></div>${badge('Pending')}</div><div class="approval-review-facts">${content.facts.map(([label, value]) => `<div><small>${esc(label)}</small><strong>${esc(value ?? 'Not recorded')}</strong></div>`).join('')}</div><div class="approval-review-note"><small>Review context</small><p>${esc(content.note)}</p></div></div><div class="approval-review-actions">${content.actions}</div></article>`;
   });
   return `<section class="approval-focus"><div class="section-toolbar"><div><h2>${rows.length} ${esc(kind.replaceAll('_', ' '))} awaiting decision</h2><p class="sub">Review the key evidence and complete your decision without leaving the inbox.</p></div>${filters()}</div><div class="approval-review-list">${cards.join('')}</div></section>`;
 }
@@ -1386,10 +1588,13 @@ function approvalView() {
     rows = source.filter(
       (r) =>
         (tab === 'equipment_logs' ? r.approval_status : r.status) === 'Pending' &&
-        (tab === 'equipment_logs' ? r.created_by : r.requested_by || r.submitted_by) !==
-          session.user.id &&
+        (tab === 'fuel_requests'
+          ? r.can_approve
+          : (tab === 'equipment_logs' ? r.created_by : r.requested_by || r.submitted_by) !==
+            session.user.id) &&
         (tab !== 'daily_reports' || r.updated_by !== session.user.id) &&
-        (tab !== 'expenses' || !r.approval_flow || r.approval_flow.can_review) &&
+        (tab !== 'expenses' ||
+          (expenseReviewAvailable(r) && (!r.approval_flow || r.approval_flow.can_review))) &&
         (!filter || r.project_id === filter) &&
         JSON.stringify(r).toLowerCase().includes(search.toLowerCase()),
     );
@@ -1416,9 +1621,12 @@ function recordsViewBase() {
   let intro = '';
   if (t === 'attendance')
     intro = `<div class="summary-note">Recorded workers: <b>${rows.reduce((s, r) => s + Number(r.workers), 0)}</b> &nbsp; · &nbsp; Estimated wages for filtered entries: <b>${money(rows.reduce((s, r) => s + (Number(r.workers) * Number(r.daily_rate) * Number(r.hours)) / 8, 0))}</b>. Rates use an 8-hour day; these are estimates before payroll deductions.</div>`;
-  if (t === 'expenses')
-    intro = `<div class="summary-note">Submitted: <b>${money(rows.reduce((s, r) => s + Number(r.amount), 0))}</b> &nbsp; · &nbsp; Approved: <b>${money(rows.filter((r) => r.status === 'Approved').reduce((s, r) => s + Number(r.amount), 0))}</b> &nbsp; · &nbsp; Pending: <b>${rows.filter((r) => r.status === 'Pending').length}</b></div>`;
-  const staffContent = `${t === 'staff' ? '' : heading(title, sub, approval ? '' : t, label)}${approval ? `<div class="tabbar"><button data-tab="daily_reports" class="${tab === 'daily_reports' ? 'active' : ''}">Daily reports</button><button data-tab="expenses" class="${tab === 'expenses' ? 'active' : ''}">Expenses</button></div>` : ''}${intro}<div class="section-toolbar"><h2>${rows.length} records${pagedTable() ? ' on this page' : ''}</h2>${pagedTable() ? '' : filters()}</div><div class="card" id="records">${pagedTable() ? registerPage.html(pagedTable(), data.projects) : ''}${recordTable(t, rows, approval)}</div>`;
+  if (t === 'expenses') intro = expenseFundingSummary(registerPage.fundingTotals('expenses'));
+  const filterProjects =
+    t === 'expenses' && companyAccounting()
+      ? [...data.projects, { id: 'head-office', name: 'Head Office' }]
+      : data.projects;
+  const staffContent = `${t === 'staff' ? '' : heading(title, sub, approval ? '' : t, label)}${approval ? `<div class="tabbar"><button data-tab="daily_reports" class="${tab === 'daily_reports' ? 'active' : ''}">Daily reports</button><button data-tab="expenses" class="${tab === 'expenses' ? 'active' : ''}">Expenses</button></div>` : ''}${intro}<div class="section-toolbar"><h2>${rows.length} records${pagedTable() ? ' on this page' : ''}</h2>${pagedTable() ? '' : filters()}</div><div class="card" id="records">${pagedTable() ? registerPage.html(pagedTable(), filterProjects) : ''}${recordTable(t, rows, approval)}</div>`;
   return t === 'staff'
     ? staffTeamsView({
         users: teamUsers,
@@ -1436,7 +1644,15 @@ function recordTable(t, rows, approval) {
     attendance: ['Trade & project', 'Date', 'Workers', 'Rate / day', 'Hours', 'Est. wages'],
     materials: ['Material', 'Project', 'Stock', 'Min. stock', 'Stock health'],
     equipment: ['Equipment', 'Project', 'Registration', 'Hours', 'Status'],
-    expenses: ['Description & project', 'Date', 'Category', 'Amount', 'Status', 'Action'],
+    expenses: [
+      'Description & project',
+      'Date',
+      'Category',
+      'Funding source',
+      'Amount',
+      'Status',
+      'Action',
+    ],
     tasks: ['Task & project', 'Assignee', 'Due date', 'Priority', 'Status', 'Action'],
   }[t];
   return `<div class="table-wrap"><table><thead><tr>${cols.map((c) => `<th>${c}</th>`).join('')}</tr></thead><tbody>${
@@ -1447,7 +1663,10 @@ function recordTable(t, rows, approval) {
         const review =
           r.status === 'Pending' &&
           uiCan('approve:' + t) &&
-          (t !== 'expenses' || !r.approval_flow || r.approval_flow.can_review) &&
+          (t !== 'expenses' ||
+            (expenseReviewAvailable(r) &&
+              r.submitted_by !== session.user.id &&
+              (!r.approval_flow || r.approval_flow.can_review))) &&
           (t !== 'daily_reports' ||
             (r.submitted_by !== session.user.id && r.updated_by !== session.user.id))
             ? `<button class="linkbutton" data-review="${t}:${r.id}:Approved" data-report-version="${r.version || 1}">Approve</button> <button class="linkbutton" data-review="${t}:${r.id}:Rejected" data-report-version="${r.version || 1}">Reject</button>`
@@ -1460,7 +1679,7 @@ function recordTable(t, rows, approval) {
           daily_reports: [
             `<button class="report-link" data-report-detail="${r.id}">${esc(r.activity)}</button><small>${esc(pname(r.project_id))}</small>`,
             date(r.report_date),
-            r.quantity == null ? 'Not recorded' : `${esc(r.quantity)} ${esc(r.unit)}`,
+            r.quantity == null ? 'Not recorded' : `${formatQuantity(r.quantity)} ${esc(r.unit)}`,
             r.workers,
             badge(r.status) +
               (r.approval_flow
@@ -1485,8 +1704,8 @@ function recordTable(t, rows, approval) {
           materials: [
             `<strong>${esc(r.name)}</strong>`,
             esc(pname(r.project_id)),
-            `${r.stock} ${esc(r.unit)}`,
-            r.minimum,
+            `${formatQuantity(r.stock)} ${esc(r.unit)}`,
+            formatQuantity(r.minimum),
             badge(Number(r.stock) < Number(r.minimum) ? 'At risk' : 'On track'),
           ],
           equipment: [
@@ -1500,9 +1719,17 @@ function recordTable(t, rows, approval) {
             primary(r.description),
             date(r.expense_date),
             esc(r.category),
+            esc(expenseFundingLabel(r)) +
+              (r.payment_recipient ? `<small>Pay to ${esc(r.payment_recipient)}</small>` : ''),
             money(r.amount),
-            badge(r.status),
-            review,
+            badge(r.status) +
+              expensePaymentStatus(r) +
+              (r.review_note ? `<small>${esc(r.review_note)}</small>` : ''),
+            r.funding_source === 'site_advance'
+              ? pageAllowed('Site advances')
+                ? '<button class="linkbutton" type="button" data-page="Site advances">Open Site Advances</button>'
+                : ''
+              : expensePaymentAction(r, canConfirmExpensePayment()) || review,
           ],
           tasks: [
             `<button class="report-link" data-task-detail="${r.id}">${esc(r.title)}</button><small>${esc(pname(r.project_id))}</small>`,
@@ -1729,6 +1956,9 @@ function create(t) {
       )}</div><p class="form-error" id="form-error" role="alert"></p><div class="modal-footer"><button class="btn secondary" type="button" id="cancel">Cancel</button><button class="btn" type="submit">Save ${t === 'projects' ? 'project' : 'record'}</button></div></form>`,
   );
   $('#cancel').onclick = close;
+  const canAddParty = uiCan('view:commerce') && uiCan('manage:parties');
+  if (t === 'projects')
+    addPartyLookup($('#record-form').elements.client, { api, canAdd: canAddParty, type: 'Client' });
   if (t === 'daily_reports') {
     setupReportTaskHint($('#record-form'));
     const form = $('#record-form');
@@ -1737,6 +1967,15 @@ function create(t) {
     form.querySelector('.form-grid').insertAdjacentHTML('beforeend', reportMediaInput());
   }
   if (t === 'expenses' || t === 'daily_reports') setupExpenseMilestone($('#record-form'), t);
+  const submitExpense =
+    t === 'expenses'
+      ? bindExpenseFunding({
+          form: $('#record-form'),
+          api,
+          canAddParty,
+          projectManager: session.user.role === 'project_manager',
+        })
+      : null;
   $('#record-form').onsubmit = async (e) => {
     e.preventDefault();
     const btn = e.submitter;
@@ -1747,8 +1986,16 @@ function create(t) {
     try {
       if (t === 'daily_reports') body.attachments = await readReportFiles(e.target);
       delete body.site_media;
+      if (submitExpense) {
+        const message = await submitExpense(body);
+        close();
+        toast(message);
+        await refresh();
+        return;
+      }
       const saved = await api(t, 'POST', body);
       close();
+      if (saved.offline_queued) return;
       await refresh();
       toast(
         saved.replayed
@@ -1756,7 +2003,9 @@ function create(t) {
           : 'Record saved successfully',
       );
     } catch (err) {
-      $('#form-error').textContent = err.message;
+      const error = $('#form-error');
+      if (error) error.textContent = err.message;
+      else toast(err.message);
       btn.disabled = false;
     }
   };
@@ -2182,7 +2431,7 @@ function packageRecords(id) {
       'materials',
       'Store movements',
       resourceData.material_transactions,
-      (r) => `${r.type} · ${r.quantity} · ${r.reference || ''}`,
+      (r) => `${r.type} · ${formatQuantity(r.quantity)} · ${r.reference || ''}`,
       'transaction_date',
     ],
     [
@@ -2268,7 +2517,7 @@ function workPackagesHtml(id) {
                   .filter((m) => m.boq_item_id === i.id)
                   .reduce((n, m) => n + Number(m.quantity), 0),
                 pct = Number(i.revised_quantity) > 0 ? (qty / Number(i.revised_quantity)) * 100 : 0;
-              return `<tr><td>${esc(i.item_no)} · ${esc(i.description)}</td><td>${esc(i.revised_quantity)} ${esc(i.unit)}</td><td>${esc(qty)} ${esc(i.unit)}</td><td>${pct.toFixed(1)}%${pct > 100 ? ' · exceeds revised quantity' : ''}</td></tr>`;
+              return `<tr><td>${esc(i.item_no)} · ${esc(i.description)}</td><td>${formatQuantity(i.revised_quantity)} ${esc(i.unit)}</td><td>${formatQuantity(qty)} ${esc(i.unit)}</td><td>${pct.toFixed(1)}%${pct > 100 ? ' · exceeds revised quantity' : ''}</td></tr>`;
             })
             .join('') || '<tr><td colspan="4">No BOQ items available for this package.</td></tr>'
         }</tbody></table></div></details><details><summary>Linked site records · ${linked.length}</summary>${rowsTable(linked)}</details></section>`;
@@ -2469,7 +2718,7 @@ async function openProjectActivityEntry(entry, projectId) {
   const lines = (record.lines || [])
     .map(
       (line) =>
-        `<tr><td>${esc(line.description || line.item_description || '')}</td><td>${esc(line.quantity ?? '')} ${esc(line.unit || '')}</td></tr>`,
+        `<tr><td>${esc(line.description || line.item_description || '')}</td><td>${formatQuantity(line.quantity ?? '')} ${esc(line.unit || '')}</td></tr>`,
     )
     .join('');
   modal(
@@ -2484,7 +2733,7 @@ async function refresh() {
   const currentSession = await api('session');
   if (generation !== refreshGeneration) return;
   session = currentSession;
-  offlineField.configure(session.user, session.csrf_token);
+  offlineField.configure(session.user, session.csrf_token, session.mode);
   if (!session.user) return signOutView();
   if (location.hash.startsWith('#project/')) {
     const route = readNavigationRoute(location.hash);
@@ -2496,21 +2745,32 @@ async function refresh() {
     projectDashboardState = null;
     history.replaceState(null, '', pageRoute(page));
   }
-  const [overview, settings, catalog, screen, attention, savedDashboard] = await Promise.all([
-    api('data?include=' + overviewIncludes(page)),
-    api('settings'),
-    api('access-catalog'),
-    loadScreenData({
-      page,
-      api,
-      can: uiCan,
-      pageAllowed,
-      director: session.user.role === 'director',
-    }),
-    api('attention'),
-    page === 'Dashboard' ? api('dashboard/layout') : Promise.resolve(null),
-  ]);
+  const listOnly = page === 'Projects' && !projectDashboardState;
+  const [overview, settings, catalog, screen, attention, savedDashboard, summary] =
+    await Promise.all([
+      api(
+        'data?include=' +
+          (listOnly ? 'projects' : overviewIncludes(page)) +
+          (['Accounts', 'Finance', 'Approvals', 'Cash forecasting'].includes(page)
+            ? '&context=accounts'
+            : ''),
+      ),
+      api('settings'),
+      api('access-catalog'),
+      loadScreenData({
+        page: listOnly ? 'Portfolio list' : isProcurementPage(page) ? 'Procurement' : page,
+        api,
+        can: uiCan,
+        pageAllowed,
+        director: session.user.role === 'director',
+      }),
+      listOnly ? Promise.resolve([]) : api('attention'),
+      page === 'Dashboard' ? api('dashboard/layout') : Promise.resolve(null),
+      listOnly ? api('portfolio') : Promise.resolve(null),
+    ]);
   if (generation !== refreshGeneration) return;
+  projectListOnly = listOnly;
+  portfolioSummary = summary;
   data = overview;
   if (
     projectDashboardState &&
@@ -2522,7 +2782,7 @@ async function refresh() {
   }
   branding = settings;
   accessCatalog = catalog;
-  attentionItems = attention;
+  attentionItems = summary?.items || attention;
   dashboardLayout = savedDashboard;
   ({
     timeline: timelineData,
@@ -2555,9 +2815,32 @@ async function refresh() {
   await loadAi();
   if (generation !== refreshGeneration) return;
   armAutoLock();
-  render();
+  return render();
 }
 function bindWithoutAi() {
+  let pageReady;
+  if (page === 'Vehicle monitoring' || (page === 'Dashboard' && pageAllowed('Vehicle monitoring')))
+    pageReady = mountVehicleMonitoring({
+      root: document.querySelector(
+        page === 'Dashboard' ? '#vehicle-dashboard' : '#vehicle-monitoring',
+      ),
+      dashboard: page === 'Dashboard',
+      api,
+      modal,
+      close,
+      toast,
+      openEquipmentSection: pageAllowed('Equipment')
+        ? async (id, section) => {
+            try {
+              await searchNavigate('Equipment');
+              openEquipmentRecord(id);
+              document.querySelector(`[data-equipment-tab="${section}"]`)?.click();
+            } catch (error) {
+              toast(error.message);
+            }
+          }
+        : null,
+    });
   document.querySelector('#workspace-search')?.addEventListener('click', () =>
     openWorkspaceSearch({
       api,
@@ -2664,7 +2947,7 @@ function bindWithoutAi() {
       company: branding.company_name,
     });
   if (page === 'RFIs & submittals')
-    loadCorrespondence({
+    pageReady = loadCorrespondence({
       root: document.querySelector('#correspondence-host'),
       api,
       modal,
@@ -2676,8 +2959,8 @@ function bindWithoutAi() {
       csrf: session.csrf_token,
       company: branding.company_name,
     });
-  if (page === 'Safety & risks') openSafetyPanel();
-  if (page === 'Quality & inspections') openQualityPanel();
+  if (page === 'Safety & risks') pageReady = openSafetyPanel();
+  if (page === 'Quality & inspections') pageReady = openQualityPanel();
   document
     .querySelector('#attention-refresh')
     ?.addEventListener('click', () => refresh().catch((error) => toast(error.message)));
@@ -2774,7 +3057,7 @@ function bindWithoutAi() {
     page === 'Equipment' ||
     (page === 'Approvals' && tab === 'equipment_requests')
   )
-    bindSiteResources({
+    pageReady = bindSiteResources({
       page,
       records: resourceData,
       projects: data.projects,
@@ -2789,6 +3072,17 @@ function bindWithoutAi() {
       csrf: session.csrf_token,
       company: branding.company_name,
       procurement: procurementData,
+      openWorkBill: pageAllowed('Accounts')
+        ? async (source) => {
+            try {
+              close();
+              await searchNavigate('Accounts');
+              openEquipmentWorkBill(source);
+            } catch (error) {
+              toast(error.message);
+            }
+          }
+        : null,
     });
   if (page === 'Project controls' || (page === 'Approvals' && tab === 'commercial_reviews'))
     bindControls({
@@ -2802,11 +3096,12 @@ function bindWithoutAi() {
       toast,
     });
   if (
-    page === 'Procurement' ||
+    isProcurementPage(page) ||
     (page === 'Approvals' && ['material_requests', 'supplier_awards'].includes(tab))
   )
     bindProcurement({
       branding,
+      can: uiCan,
       user: session.user,
       records: procurementData,
       projects: data.projects,
@@ -2883,16 +3178,44 @@ function bindWithoutAi() {
         if (user) openUserPasswordReset({ api, user, modal, close, toast });
       }),
   );
-  if (page === 'Labour & attendance') bindLabour();
+  if (page === 'Labour & attendance') pageReady = bindLabour();
   if (page === 'Profile') bindSecurity({ api, refresh, toast, modal, close, signOutView });
+  if (page === 'Site advances')
+    pageReady = mountSiteAdvances({
+      root: document.querySelector('#site-advances'),
+      api,
+      modal,
+      close,
+      toast,
+      canManageTeam: session.user.role === 'director',
+      canReviewBills: uiCan('approve:site_advances'),
+      canAddParty: uiCan('view:commerce') && uiCan('manage:parties'),
+      onChanged: refreshAttention,
+    });
   if (page === 'Accounts') bindCommerce();
+  if (page === 'Finance')
+    document.querySelectorAll('[data-expense-payment]').forEach((button) => {
+      button.onclick = () => {
+        const expense = data.expenses.find((row) => row.id === button.dataset.expensePayment);
+        if (expense) openExpensePayment({ expense, api, modal, close, refresh, toast });
+      };
+    });
   bindBranding();
+  const procurementToggle = document.querySelector('[data-procurement-nav-toggle]');
+  if (procurementToggle)
+    procurementToggle.onclick = () => {
+      procurementNavExpanded = !procurementNavExpanded;
+      procurementToggle.setAttribute('aria-expanded', String(procurementNavExpanded));
+      document.querySelector('#procurement-nav-sections').hidden = !procurementNavExpanded;
+    };
   document.querySelectorAll('[data-page]').forEach(
     (b) =>
       (b.onclick = async () => {
         if (!pageAllowed(b.dataset.page)) return toast('This page is not included in your access.');
         projectDashboardState = null;
         page = b.dataset.page;
+        if (isProcurementPage(page)) procurementNavExpanded = true;
+        if (page === 'Projects') projectPortfolioView = 'register';
         if (globalThis.matchMedia?.('(max-width:750px)').matches) {
           sidebarCollapsed = true;
           localStorage.setItem('nirman-sidebar', 'collapsed');
@@ -2981,6 +3304,7 @@ function bindWithoutAi() {
   $('#logout')?.addEventListener('click', signOut);
   $('#top-logout')?.addEventListener('click', signOut);
   $('#account-logout')?.addEventListener('click', signOut);
+  return pageReady;
 }
 function login() {
   $('#app').innerHTML =
@@ -3111,8 +3435,10 @@ function editTeamUser(id) {
   });
 }
 
-function signOutView(broadcast = true) {
-  offlineField.clearAccount().catch(() => {});
+function signOutView(broadcast = true, keepPending = false) {
+  portfolioSummary = null;
+  projectListOnly = false;
+  offlineField.clearAccount(keepPending).catch(() => {});
   dashboardLayout = null;
   pendingSearchDocument = null;
   refreshGeneration++;
@@ -3120,7 +3446,7 @@ function signOutView(broadcast = true) {
   attentionItems = [];
   labourData = { workers: [], attendance: [], payments: [], can_view_pay: false };
   clearTimeout(idleTimer);
-  if (broadcast) authChannel?.postMessage('signed-out');
+  if (broadcast) authChannel?.postMessage(keepPending ? 'locked' : 'signed-out');
   close();
   data = {};
   commerceData = { parties: [], bills: [], payments: [], allocations: [] };
@@ -3147,7 +3473,7 @@ function armAutoLock() {
         try {
           await api('logout', 'POST');
         } catch {}
-        signOutView();
+        signOutView(true, true);
         toast('Signed out after 30 minutes of inactivity.');
       },
       30 * 60 * 1000,
@@ -3161,14 +3487,14 @@ function checkHumanActivity() {
   api('session')
     .then((s) => {
       if (!s.user) {
-        signOutView();
+        signOutView(false, true);
         toast('Your session has ended. Please sign in.');
       } else {
         const changed =
           JSON.stringify(session.user?.effective_permissions) !==
             JSON.stringify(s.user.effective_permissions) || session.user?.role !== s.user.role;
         session = s;
-        offlineField.configure(session.user, session.csrf_token);
+        offlineField.configure(session.user, session.csrf_token, session.mode);
         if (changed) refresh().catch(() => {});
       }
     })
@@ -3178,7 +3504,8 @@ function checkHumanActivity() {
   window.addEventListener(name, checkHumanActivity, { passive: true }),
 );
 authChannel?.addEventListener('message', (e) => {
-  if (e.data === 'signed-out' && session.user) signOutView(false);
+  if (['locked', 'signed-out'].includes(e.data) && session.user)
+    signOutView(false, e.data === 'locked');
 });
 
 function viewReport(id) {
@@ -3296,7 +3623,7 @@ function settingsView() {
   );
 }
 function bind() {
-  bindWithoutAi();
+  const pageReady = bindWithoutAi();
   if (page === 'Settings') {
     bindAiSettings();
     const panel = document.querySelector('#production-updates .detail-body');
@@ -3337,6 +3664,7 @@ function bind() {
     check();
   }
   if (page === 'AI Assistant') bindAiChat();
+  return pageReady;
 }
 
 function openProjectWorkspace(id, selected = 'Overview', from = '', to = '') {
@@ -3344,7 +3672,31 @@ function openProjectWorkspace(id, selected = 'Overview', from = '', to = '') {
   if (!p) return toast('Project is unavailable');
   if (!pageAllowed('Projects'))
     return toast('Project dashboard access is not included in your permissions');
+  if (!projectDashboardState && page === 'Projects')
+    history.replaceState(
+      { ...history.state, portfolioSearch: search, portfolioFilter: filter, portfolioRow: id },
+      '',
+      location.href,
+    );
   projectDashboardState = { id, selected, from, to };
+  if (projectListOnly) {
+    page = 'Projects';
+    history.pushState(
+      null,
+      '',
+      '#project/' +
+        encodeURIComponent(id) +
+        '?section=' +
+        encodeURIComponent(selected) +
+        (from ? '&from=' + encodeURIComponent(from) : '') +
+        (to ? '&to=' + encodeURIComponent(to) : ''),
+    );
+    return refresh()
+      .then(() => {
+        if (mobileViewport?.matches && projectDashboardState?.id === id) window.scrollTo(0, 0);
+      })
+      .catch((e) => toast(e.message));
+  }
   if (page !== 'Projects' || !document.querySelector('#project-dashboard-host')) {
     page = 'Projects';
     return render();
@@ -3468,7 +3820,7 @@ function openProjectWorkspace(id, selected = 'Overview', from = '', to = '') {
       ['Report date / work completed', 'Quantity', 'Workers', 'Weather / notes', 'Status'],
       reports.map((r) => [
         `${date(r.report_date)}<br>${linksReport(r)}`,
-        r.quantity == null ? 'Not recorded' : `${esc(r.quantity)} ${esc(r.unit)}`,
+        r.quantity == null ? 'Not recorded' : `${formatQuantity(r.quantity)} ${esc(r.unit)}`,
         esc(r.workers),
         `${esc(r.weather)}<br><small>${esc(r.notes)}</small>`,
         badge(r.status),
@@ -3529,13 +3881,19 @@ function openProjectWorkspace(id, selected = 'Overview', from = '', to = '') {
       overdueTasks.length +
       lowMaterials.length +
       openSafety.filter((record) => Number(record.risk_score) >= 15).length,
-    healthLabel = criticalCount ? 'Attention required' : gap < -5 ? 'Behind plan' : 'On track';
+    healthLabel = openSafety.some((record) => Number(record.risk_score) >= 15)
+      ? 'High-risk safety action required'
+      : criticalCount
+        ? 'Attention required'
+        : gap < -5
+          ? 'Behind plan'
+          : 'On track';
   const approvedUnits = new Map();
   for (const r of reports.filter((r) => r.status === 'Approved' && r.quantity != null && r.unit))
     approvedUnits.set(r.unit, (approvedUnits.get(r.unit) || 0) + Number(r.quantity || 0));
   const progressBlock = `<div class="project-progress"><div><b>${p.progress_source === 'work_packages' ? 'Calculated project progress' : 'Physical progress'}</b><strong>${progress}%</strong></div><progress max="100" value="${progress}" aria-label="Actual physical progress">${progress}%</progress><div><span>Planned ${planned}%</span><span>${gap === 0 ? 'On plan' : Math.abs(gap) + ' percentage points ' + (gap > 0 ? 'ahead' : 'behind')}</span></div><progress class="planned" max="100" value="${planned}" aria-label="Planned physical progress">${planned}%</progress></div>${note(p.progress_source === 'work_packages' ? 'Calculated from work-package shares × stage completion. Automatic packages share the remaining percentage equally. Parent groups roll up children without double counting.' : 'No active work packages yet: showing the previously recorded project percentage.')}${(p.work_package_progress?.warnings || []).map((w) => `<p class="summary-note">${esc(w)}</p>`).join('')}`;
   const basics = `<dl class="project-facts">${[['Client', p.client], ['Project manager', p.manager], ['Site location', p.location], ['Region', p.district + ' · ' + p.province], ['Start date', date(p.start_date)], ['Target completion', date(p.end_date)], ...(uiCan('view:project_values') ? [['Contract value', money(p.budget)]] : []), ...('spent' in p ? [['Recorded expenditure', money(p.spent)]] : [])].map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>`;
-  const commandCentre = `<section class="project-command-centre"><div class="command-centre-head"><div><span class="command-eyebrow">Project command centre</span><h2>${esc(healthLabel)}</h2><p>Live operational signals for ${esc(p.name)}.</p></div><div class="command-health ${criticalCount ? 'attention' : ''}"><strong>${criticalCount}</strong><span>critical signal${criticalCount === 1 ? '' : 's'}</span></div></div><div class="command-kpis"><article><small>Physical progress</small><strong>${progress}%</strong><span>${gap === 0 ? 'On plan' : `${Math.abs(gap)} points ${gap > 0 ? 'ahead' : 'behind'}`}</span></article><article><small>Pending decisions</small><strong>${pendingDecisions}</strong><span>Reports, expenses and materials</span></article><article class="${overdueTasks.length ? 'risk' : ''}"><small>Overdue tasks</small><strong>${overdueTasks.length}</strong><button data-command-section="Tasks">Review tasks →</button></article><article class="${lowMaterials.length ? 'risk' : ''}"><small>Stock shortages</small><strong>${lowMaterials.length}</strong><button data-command-section="Materials">Review materials →</button></article></div><div class="command-signals"><button data-command-section="Safety & risks" class="${openSafety.some((record) => Number(record.risk_score) >= 15) ? 'critical' : ''}"><span>Safety & risks</span><strong>${openSafety.length} open</strong><small>${openSafety.filter((record) => Number(record.risk_score) >= 15).length} high-risk</small></button><button data-command-section="Quality & inspections"><span>Quality</span><strong>${openQuality.length} open</strong><small>${openQuality.filter((record) => record.due_date && date(record.due_date) < today()).length} overdue</small></button><button data-command-section="Equipment"><span>Equipment</span><strong>${pendingMaintenance.length} issues</strong><small>Maintenance requiring follow-up</small></button><button data-command-section="Progress & reports"><span>Site reporting</span><strong>${reports.filter((record) => record.status === 'Pending').length} pending</strong><small>${reports.length} reports in period</small></button></div>${criticalCount || pendingDecisions ? `<div class="command-priority"><div><strong>Management attention</strong><p>${overdueTasks.length ? `${overdueTasks.length} overdue task${overdueTasks.length === 1 ? '' : 's'}. ` : ''}${lowMaterials.length ? `${lowMaterials.length} material shortage${lowMaterials.length === 1 ? '' : 's'}. ` : ''}${pendingDecisions ? `${pendingDecisions} decision${pendingDecisions === 1 ? '' : 's'} awaiting review.` : ''}</p></div><button class="btn secondary" data-command-section="Activity">Open project activity</button></div>` : '<div class="command-priority clear"><strong>No critical operational exceptions currently recorded.</strong></div>'}</section>`;
+  const commandCentre = `<section class="project-command-centre"><div class="command-centre-head"><div><span class="command-eyebrow">Project command centre</span><h2>${esc(healthLabel)}</h2><p>Live operational signals for ${esc(p.name)}.</p></div><div class="command-health ${criticalCount ? 'attention' : ''}"><strong>${criticalCount}</strong><span>open signal${criticalCount === 1 ? '' : 's'}</span></div></div><div class="command-kpis"><article><small>Physical progress</small><strong>${progress}%</strong><span>${gap === 0 ? 'On plan' : `${Math.abs(gap)} points ${gap > 0 ? 'ahead' : 'behind'}`}</span></article><article><small>Pending decisions</small><strong>${pendingDecisions}</strong><span>Reports, expenses and materials</span></article><article class="${overdueTasks.length ? 'risk' : ''}"><small>Overdue tasks</small><strong>${overdueTasks.length}</strong><button data-command-section="Tasks">Review tasks →</button></article><article class="${lowMaterials.length ? 'risk' : ''}"><small>Stock shortages</small><strong>${lowMaterials.length}</strong><button data-command-section="Materials">Review materials →</button></article></div><div class="command-signals"><button data-command-section="Safety & risks" class="${openSafety.some((record) => Number(record.risk_score) >= 15) ? 'critical' : ''}"><span>Safety & risks</span><strong>${openSafety.length} open</strong><small>${openSafety.filter((record) => Number(record.risk_score) >= 15).length} high-risk</small></button><button data-command-section="Quality & inspections"><span>Quality</span><strong>${openQuality.length} open</strong><small>${openQuality.filter((record) => record.due_date && date(record.due_date) < today()).length} overdue</small></button><button data-command-section="Equipment"><span>Equipment</span><strong>${pendingMaintenance.length} issues</strong><small>Maintenance requiring follow-up</small></button><button data-command-section="Progress & reports"><span>Site reporting</span><strong>${reports.filter((record) => record.status === 'Pending').length} pending</strong><small>${reports.length} reports in period</small></button></div>${criticalCount || pendingDecisions ? `<div class="command-priority"><div><strong>Management attention</strong><p>${overdueTasks.length ? `${overdueTasks.length} overdue task${overdueTasks.length === 1 ? '' : 's'}. ` : ''}${lowMaterials.length ? `${lowMaterials.length} material shortage${lowMaterials.length === 1 ? '' : 's'}. ` : ''}${pendingDecisions ? `${pendingDecisions} decision${pendingDecisions === 1 ? '' : 's'} awaiting review.` : ''}</p></div><button class="btn secondary" data-command-section="Activity">Open project activity</button></div>` : '<div class="command-priority clear"><strong>No critical operational exceptions currently recorded.</strong></div>'}</section>`;
   let content = '';
   if (selected === 'Documents') content = '<section id="project-documents-host"></section>';
   if (selected === 'Overview')
@@ -3711,8 +4069,8 @@ function openProjectWorkspace(id, selected = 'Overview', from = '', to = '') {
           ['Material', 'Current stock', 'Minimum stock', 'Stock health'],
           materials.map((r) => [
             esc(r.name),
-            `${esc(r.stock)} ${esc(r.unit)}`,
-            `${esc(r.minimum)} ${esc(r.unit)}`,
+            `${formatQuantity(r.stock)} ${esc(r.unit)}`,
+            `${formatQuantity(r.minimum)} ${esc(r.unit)}`,
             badge(Number(r.stock) < Number(r.minimum) ? 'At risk' : 'On track'),
           ]),
         ) +
@@ -3732,7 +4090,7 @@ function openProjectWorkspace(id, selected = 'Overview', from = '', to = '') {
                     `${esc(b.number)}<br>${date(b.bill_date)}`,
                     esc(partyName(b.party_id)),
                     esc(l.description),
-                    `${esc(l.quantity)} ${esc(l.unit)}`,
+                    `${formatQuantity(l.quantity)} ${esc(l.unit)}`,
                     money(l.rate),
                     money(l.total),
                     badge(b.status),
@@ -3768,7 +4126,7 @@ function openProjectWorkspace(id, selected = 'Overview', from = '', to = '') {
           date(r.transaction_date) + '<br>' + esc(r.reference),
           esc(resourceData.materials.find((m) => m.id === r.material_id)?.name || 'Material'),
           badge(r.type),
-          esc(r.quantity),
+          formatQuantity(r.quantity),
           esc(r.party) + '<small>' + esc(r.destination || r.remarks) + '</small>',
         ]),
       ),
@@ -3810,7 +4168,7 @@ function openProjectWorkspace(id, selected = 'Overview', from = '', to = '') {
           fuel.map((r) => [
             date(r.fulfilled_date),
             esc(name(r.equipment_id)),
-            esc(r.fulfilled_quantity),
+            formatQuantity(r.fulfilled_quantity),
             esc(r.receipt_reference),
             ...(uiCan('view:resource_costs') ? [money(r.refill_amount || 0)] : []),
           ]),
@@ -3941,7 +4299,8 @@ function openProjectWorkspace(id, selected = 'Overview', from = '', to = '') {
       );
   }
   const host = document.querySelector('#project-dashboard-host');
-  host.innerHTML = `<div class="project-workspace project-dashboard-page"><div class="modal-header"><div><h2>${esc(p.name)}</h2><p class="sub">${esc(p.code)} · ${esc(p.type)} · ${esc(p.location)}</p></div><button class="btn secondary" id="back-projects">← All projects</button></div><div class="project-workspace-top">${badge(p.status)}<span>Project dashboard · linked records and reports</span><button class="linkbutton" id="project-reload">Refresh records</button></div><nav class="project-tabs" aria-label="Project detail sections">${tabs.map((t) => `<button data-project-section="${esc(t)}" class="${selected === t ? 'active' : ''}" aria-pressed="${selected === t}">${t === 'Progress & reports' ? 'Daily reports' : esc(t)}</button>`).join('')}</nav><details class="project-report-period" ${from || to ? 'open' : ''}><summary>Report period · ${from || to ? esc((from || 'Start') + ' to ' + (to || 'Today')) : 'All dates'}</summary><div class="project-period"><label>From<input type="date" id="project-detail-from" value="${esc(from)}"></label><label>To<input type="date" id="project-detail-to" value="${esc(to)}"></label><button class="btn secondary" id="project-period-apply">Apply dates</button><button class="linkbutton" id="project-period-clear">All dates</button><small>Dates filter reports, attendance, expenses, bills and payments. Registers and task lists show all dates.</small></div></details><div class="project-workspace-body">${content}</div></div>`;
+  const sectionLabel = (section) => (section === 'Progress & reports' ? 'Daily reports' : section);
+  host.innerHTML = `<div class="project-workspace project-dashboard-page"><div class="modal-header"><div><h2>${esc(p.name)}</h2><p class="sub">${esc(p.code)} · ${esc(p.type)} · ${esc(p.location)}</p></div><button class="btn secondary" id="back-projects">← All projects</button></div><div class="project-workspace-top">${badge(p.status)}<span>Project dashboard · linked records and reports</span><button class="linkbutton" id="project-reload">Refresh records</button></div><label class="mobile-section-picker">Project section<select id="project-section-picker">${tabs.map((t) => `<option value="${esc(t)}" ${selected === t ? 'selected' : ''}>${esc(sectionLabel(t))}</option>`).join('')}</select></label><nav class="project-tabs" aria-label="Project detail sections">${tabs.map((t) => `<button data-project-section="${esc(t)}" class="${selected === t ? 'active' : ''}" aria-pressed="${selected === t}">${esc(sectionLabel(t))}</button>`).join('')}</nav><details class="project-report-period" ${from || to ? 'open' : ''}><summary>Report period · ${from || to ? esc((from || 'Start') + ' to ' + (to || 'Today')) : 'All dates'}</summary><div class="project-period"><label>From<input type="date" id="project-detail-from" value="${esc(from)}"></label><label>To<input type="date" id="project-detail-to" value="${esc(to)}"></label><button class="btn secondary" id="project-period-apply">Apply dates</button><button class="linkbutton" id="project-period-clear">All dates</button><small>Dates filter reports, attendance, expenses, bills and payments. Registers and task lists show all dates.</small></div></details><div class="project-workspace-body">${content}</div></div>`;
   enhanceDataTables({
     root: host,
     csrf: session.csrf_token,
@@ -3952,7 +4311,7 @@ function openProjectWorkspace(id, selected = 'Overview', from = '', to = '') {
   document.querySelector('#back-projects').onclick = () => {
     projectDashboardState = null;
     history.pushState(null, '', '#projects');
-    render();
+    refresh().catch((e) => toast(e.message));
   };
   bindWorkerDetails();
   document.querySelectorAll('[data-overview-stage]').forEach(
@@ -4001,11 +4360,16 @@ function openProjectWorkspace(id, selected = 'Overview', from = '', to = '') {
     });
   if (selected === 'Timeline') bindProjectTimeline(id);
   if (selected === 'Activity') loadProjectActivity(id, from, to);
-  document
-    .querySelectorAll('[data-project-section]')
-    .forEach(
-      (b) => (b.onclick = () => openProjectWorkspace(id, b.dataset.projectSection, from, to)),
-    );
+  const switchSection = (section) => openProjectWorkspace(id, section, from, to);
+  const sectionPicker = document.querySelector('#project-section-picker');
+  if (sectionPicker)
+    sectionPicker.onchange = async () => {
+      await switchSection(sectionPicker.value);
+      document.querySelector('#project-section-picker')?.focus({ preventScroll: true });
+    };
+  document.querySelectorAll('[data-project-section]').forEach((button) => {
+    button.onclick = () => switchSection(button.dataset.projectSection);
+  });
   document
     .querySelectorAll('[data-command-section]')
     .forEach(
@@ -4075,7 +4439,9 @@ function projectTimelineHtml(id) {
         (a, b) =>
           date(a.start_date).localeCompare(date(b.start_date)) || a.title.localeCompare(b.title),
       ),
-    asOf = today();
+    asOf = new Intl.DateTimeFormat('en-CA', {
+      timeZone: project(id)?.review_settings?.time_zone || 'Asia/Kathmandu',
+    }).format(new Date());
   const expected = (m) =>
       asOf < date(m.start_date)
         ? 0
@@ -4083,10 +4449,20 @@ function projectTimelineHtml(id) {
           ? 100
           : Math.min(
               100,
-              (stageDayCount(date(m.start_date), asOf, m.work_calendar || 'all') /
+              (stageDayCount(
+                date(m.start_date),
+                asOf,
+                m.work_calendar || 'all',
+                project(id)?.review_settings?.holidays,
+              ) /
                 Math.max(
                   1,
-                  stageDayCount(date(m.start_date), date(m.end_date), m.work_calendar || 'all'),
+                  stageDayCount(
+                    date(m.start_date),
+                    date(m.end_date),
+                    m.work_calendar || 'all',
+                    project(id)?.review_settings?.holidays,
+                  ),
                 )) *
                 100,
             ),
@@ -4099,7 +4475,7 @@ function projectTimelineHtml(id) {
       (weight ? ms.reduce((n, m) => n + expected(m) * Number(m.weight), 0) / weight : 0);
   return (
     scheduleControlHtml(id) +
-    `<div class="timeline-heading"><div><h3>Milestone schedule</h3><p class="accounts-note">Stage schedule · As of ${asOf} (Nepal)</p></div>${uiCan('manage:timeline') ? '<button class="btn" id="add-milestone">+ Add milestone</button>' : ''}</div><div class="project-metrics"><div class="project-metric"><small>${project(id).progress_source === 'work_packages' ? 'Calculated project progress' : 'Milestone progress'}</small><strong>${actual.toFixed(1)}%</strong><span>${project(id).progress_source === 'work_packages' ? 'From package shares and stage completion' : 'Weighted by milestone work weight'}</span></div><div class="project-metric"><small>Expected by today</small><strong>${planned.toFixed(1)}%</strong><span>Linear work plan within each milestone</span></div><div class="project-metric"><small>Overdue milestones</small><strong>${ms.filter((m) => date(m.end_date) < asOf && Number(m.progress) < 100).length}</strong><span>${ms.filter((m) => Number(m.progress) === 100).length} / ${ms.length} completed</span></div></div>${projectGanttHtml(id, ms)}<p class="accounts-note">Set stages such as site clearance, basement, ground floor, first floor and finishing. Stages can overlap. Project progress uses work-package shares when packages exist; unlinked stages do not add extra package progress. Update progress from site measurements.</p>${
+    `<div class="timeline-heading"><div><h3>Milestone schedule</h3><p class="accounts-note">Stage schedule · As of ${asOf} (${esc(project(id)?.review_settings?.time_zone || 'Asia/Kathmandu')})</p></div>${uiCan('manage:timeline') ? '<button class="btn" id="add-milestone">+ Add milestone</button>' : ''}</div><div class="project-metrics"><div class="project-metric"><small>${project(id).progress_source === 'work_packages' ? 'Calculated project progress' : 'Milestone progress'}</small><strong>${actual.toFixed(1)}%</strong><span>${project(id).progress_source === 'work_packages' ? 'From package shares and stage completion' : 'Weighted by milestone work weight'}</span></div><div class="project-metric"><small>Expected by today</small><strong>${planned.toFixed(1)}%</strong><span>Linear work plan within each milestone</span></div><div class="project-metric"><small>Overdue milestones</small><strong>${ms.filter((m) => date(m.end_date) < asOf && Number(m.progress) < 100).length}</strong><span>${ms.filter((m) => Number(m.progress) === 100).length} / ${ms.length} completed</span></div></div>${projectGanttHtml(id, ms)}<p class="accounts-note">Set stages such as site clearance, basement, ground floor, first floor and finishing. Stages can overlap. Project progress uses work-package shares when packages exist; unlinked stages do not add extra package progress. Update progress from site measurements.</p>${
       ms
         .map((m) => {
           const start = 0,
@@ -4132,7 +4508,7 @@ function projectTimelineHtml(id) {
               .filter((r) => r.project_id === id && r.milestone_id === m.id)
               .map(
                 (r) =>
-                  `<p><button class="report-link" data-project-report="${r.id}">${esc(r.activity)}</button><br>${date(r.report_date)} · ${esc(r.quantity)} ${esc(r.unit)} · ${esc(r.status)}</p>`,
+                  `<p><button class="report-link" data-project-report="${r.id}">${esc(r.activity)}</button><br>${date(r.report_date)} · ${formatQuantity(r.quantity)} ${esc(r.unit)} · ${esc(r.status)}</p>`,
               )
               .join('') || '<p>No daily reports linked to this stage.</p>'
           }</details><details><summary>Milestone history · ${m.history.length} revisions</summary>${m.history.map((h) => `<p><b>${esc(h.action)} by ${esc(h.actor_name)}</b> · ${esc(h.actor_role)}<br><small>${new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kathmandu', dateStyle: 'medium', timeStyle: 'short' }).format(new Date(h.at))}</small><br>${date(h.start_date)} → ${date(h.end_date)} · ${esc(h.progress)}% · ${esc(h.title)}${h.note ? `<br>${esc(h.note)}` : ''}${h.blocker_reason ? `<br>Blocker: ${esc(h.blocker_reason)} · ${esc(h.blocker_owner)} · Resolve by ${date(h.blocker_due)}` : ''}${h.dependencies?.length ? `<br>Predecessors: ${h.dependencies.map((id) => esc(timelineData.find((stage) => stage.id === id)?.title || id)).join(', ')}` : ''}${h.actual_start || h.actual_finish ? `<br>Actual: ${date(h.actual_start) || 'Not started'} → ${date(h.actual_finish) || 'Not finished'}` : ''}</p>`).join('')}</details>${Number(m.progress) >= 100 ? '</div></details>' : ''}</article>`;
@@ -4262,11 +4638,11 @@ function editMilestone(projectId, id, packageId) {
     )
       .map(
         ([v, label]) =>
-          `<option value="${v}" ${(m?.work_calendar || 'all') === v ? 'selected' : ''}>${label}</option>`,
+          `<option value="${v}" ${(m?.work_calendar || project(projectId)?.review_settings?.calendar || 'all') === v ? 'selected' : ''}>${label}</option>`,
       )
       .join(
         '',
-      )}</select></label><label class="field">Calculated stage target finish<input type="date" name="end_date" readonly value="${date(m?.end_date)}"><small>Counts the start day. Weekly off-days are excluded; public holidays are not automatically excluded.</small></label><label class="field wide">Predecessors (finish before this stage starts)<select name="dependencies" multiple size="4">${timelineData
+      )}</select></label><label class="field">Calculated stage target finish<input type="date" name="end_date" readonly value="${date(m?.end_date)}"><small>Counts the start day. Excludes weekly off-days and configured project holidays.</small></label><label class="field wide">Predecessors (finish before this stage starts)<select name="dependencies" multiple size="4">${timelineData
       .filter((stage) => stage.project_id === projectId && stage.id !== id)
       .map(
         (stage) =>
@@ -4283,6 +4659,7 @@ function editMilestone(projectId, id, packageId) {
           stageForm.elements.start_date.value,
           stageForm.elements.target_working_days.value,
           stageForm.elements.work_calendar.value,
+          project(projectId)?.review_settings?.holidays,
         );
         $('#milestone-error').textContent = '';
       } catch (error) {
@@ -4411,23 +4788,24 @@ function dateFieldValue(type, value) {
 }
 
 // Invoice previews use a separate dialog so machine details remain open underneath.
-function openInvoicePreview(source) {
+function openInvoicePreview(source, trigger = source) {
+  const label = trigger.dataset.invoicePreview || 'Fuel invoice';
   const dialog = document.createElement('dialog');
-  dialog.setAttribute('aria-label', 'Fuel invoice photo');
+  dialog.setAttribute('aria-label', label + ' photo');
   dialog.style.cssText =
     'width:min(96vw,1100px);max-width:96vw;max-height:94vh;border:0;border-radius:12px;padding:16px;background:white;';
   const bar = document.createElement('div');
   bar.style.cssText =
     'display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:12px';
   const title = document.createElement('strong');
-  title.textContent = 'Fuel invoice';
+  title.textContent = label;
   const closeButton = document.createElement('button');
   closeButton.className = 'btn secondary';
   closeButton.textContent = 'Close';
   bar.append(title, closeButton);
   const image = document.createElement('img');
   image.src = source.src;
-  image.alt = 'Fuel invoice enlarged';
+  image.alt = label + ' enlarged';
   image.style.cssText =
     'display:block;max-width:100%;max-height:78vh;object-fit:contain;margin:auto;';
   dialog.append(bar, image);
@@ -4435,7 +4813,7 @@ function openInvoicePreview(source) {
   closeButton.onclick = () => dialog.close();
   dialog.onclose = () => {
     dialog.remove();
-    source.focus();
+    trigger.focus();
   };
   dialog.addEventListener('click', (event) => {
     if (event.target === dialog) {
@@ -4453,6 +4831,11 @@ function openInvoicePreview(source) {
   closeButton.focus();
 }
 document.addEventListener('click', (event) => {
+  const preview = event.target.closest('button[data-invoice-preview]');
+  if (preview) {
+    openInvoicePreview(preview.querySelector('img'), preview);
+    return;
+  }
   const image = event.target.closest('img[alt="Fuel invoice"]');
   if (image) {
     event.preventDefault();
@@ -4472,14 +4855,13 @@ document.addEventListener('keydown', (event) => {
 function maintenanceApprovalView(tabs) {
   const rows = (resourceData.equipment_maintenance_requests || []).filter(
     (r) =>
-      r.status === 'Pending' &&
-      r.requested_by !== session.user.id &&
+      r.can_approve &&
       (!filter || r.project_id === filter) &&
       JSON.stringify(r).toLowerCase().includes(search.toLowerCase()),
   );
   const cards = rows.map((record) => {
     const machine = resourceData.equipment.find((item) => item.id === record.equipment_id);
-    return `<article class="card approval-review-card"><div class="approval-review-main"><div class="approval-review-title"><div><span class="approval-type">Maintenance budget request</span><h3>${esc(machine?.name || 'Equipment repair')}</h3><p>${esc(machine?.registration || 'No registration')} · ${esc(pname(record.project_id))}</p></div>${badge('Pending')}</div><div class="approval-review-facts"><div><small>Estimated cost</small><strong>${money(record.estimated_cost)}</strong></div><div><small>Urgency</small><strong>${esc(record.urgency || 'Normal')}</strong></div><div><small>Maintenance type</small><strong>${esc(record.maintenance_type || 'Repair')}</strong></div><div><small>Requested by</small><strong>${esc(record.requested_by_name)}</strong></div><div><small>Request date</small><strong>${date(record.request_date)}</strong></div></div><div class="approval-review-note"><small>Reported problem</small><p>${esc(record.issue)}</p></div></div><div class="approval-review-actions"><button class="btn" data-maintenance-review="${record.id}:Approved:${record.estimated_cost}">Approve budget</button><button class="btn secondary danger" data-maintenance-review="${record.id}:Rejected:0">Reject</button></div></article>`;
+    return `<article class="card approval-review-card" data-record-id="${esc(record.id)}"><div class="approval-review-main"><div class="approval-review-title"><div><span class="approval-type">Maintenance budget request</span><h3>${esc(machine?.name || 'Equipment repair')}</h3><p>${esc(machine?.registration || 'No registration')} · ${esc(pname(record.project_id))}</p></div>${badge('Pending')}</div><div class="approval-review-facts"><div><small>Estimated cost</small><strong>${money(record.estimated_cost)}</strong></div><div><small>Urgency</small><strong>${esc(record.urgency || 'Normal')}</strong></div><div><small>Maintenance type</small><strong>${esc(record.maintenance_type || 'Repair')}</strong></div><div><small>Requested by</small><strong>${esc(record.requested_by_name)}</strong></div><div><small>Request date</small><strong>${date(record.request_date)}</strong></div></div><div class="approval-review-note"><small>Reported problem</small><p>${esc(record.issue)}</p></div></div><div class="approval-review-actions"><button class="btn" data-maintenance-review="${record.id}:Approved:${record.estimated_cost}">Approve budget</button>${record.requested_by === session.user.id ? '' : `<button class="btn secondary danger" data-maintenance-review="${record.id}:Rejected:0">Reject</button>`}</div></article>`;
   });
   return `${heading('Maintenance approvals', 'Review the repair need, urgency and budget before work begins.')}<div class="tabbar">${tabs.map(([key, label]) => `<button data-tab="${key}" class="${tab === key ? 'active' : ''}">${label}</button>`).join('')}</div><section class="approval-focus"><div class="section-toolbar"><div><h2>${rows.length} maintenance request${rows.length === 1 ? '' : 's'} awaiting decision</h2><p class="sub">Approve only after checking the fault description and expected cost.</p></div>${filters()}</div><div class="approval-review-list">${cards.join('')}</div></section>`;
 }
@@ -4582,12 +4964,15 @@ document.addEventListener(
   true,
 );
 
-const assignmentDefaultsObserver = new MutationObserver(() => selectSingleAssignments(document));
-assignmentDefaultsObserver.observe(document.querySelector('#app'), {
+const workspaceContentObserver = new MutationObserver(() => {
+  selectSingleAssignments(document);
+  prepareMobileTables(document);
+});
+workspaceContentObserver.observe(document.querySelector('#app'), {
   childList: true,
   subtree: true,
 });
-assignmentDefaultsObserver.observe(document.querySelector('#modal-root'), {
+workspaceContentObserver.observe(document.querySelector('#modal-root'), {
   childList: true,
   subtree: true,
 });
@@ -4628,9 +5013,10 @@ function expenseVerificationView(tabs) {
 window.addEventListener('popstate', async () => {
   const route = readNavigationRoute(location.hash);
   page = route.page;
+  if (isProcurementPage(page)) procurementNavExpanded = true;
   projectDashboardState = route.project;
-  search = '';
-  filter = '';
+  search = history.state?.portfolioSearch || '';
+  filter = history.state?.portfolioFilter || '';
   close();
   if (!session.user) return;
   try {
@@ -4734,16 +5120,20 @@ function attentionRequiredHtml(asItems = false) {
           esc(i.title) +
           (i.review_required && i.reminder_stage !== 'pending'
             ? ' · ' + esc(i.reminder_label)
-            : i.overdue
+            : i.overdue && !i.deadline_label
               ? ' · Overdue'
               : '') +
           '</strong><small>' +
           esc(i.detail) +
-          '</small><small>' +
-          esc(i.reviewer || 'Authorized reviewer') +
-          ' · ' +
-          esc(age(i)) +
-          '</small></span><span aria-hidden="true">→</span></button>',
+          '</small>' +
+          (i.deadline_label
+            ? insuranceDeadlineMarkup(i)
+            : '<small>' +
+              esc(i.reviewer || 'Authorized reviewer') +
+              ' · ' +
+              esc(age(i)) +
+              '</small>') +
+          '</span><span aria-hidden="true">→</span></button>',
       )
       .join('') || '<p class="accounts-note">No exceptions found in these checks.</p>') +
     '</div></section>'
@@ -4954,36 +5344,98 @@ async function createStageReport(id) {
     toast(error.message);
   }
 }
+const materialNotificationSections = {
+  stock: 'stock',
+  store: 'store',
+  'stock-count': 'counts',
+  'material-use': 'use',
+  transfer: 'transfers',
+};
+const controlNotificationSections = {
+  measurement: 'Measurements',
+  client_certificate: 'Client IPC',
+  variation: 'Variations',
+  subcontract_claim: 'Subcontracts',
+};
+const notificationDetailButtons = {
+  invoice: 'data-received-po-view',
+  procurement: 'data-demand-detail',
+  sourcing_award: 'data-sourcing-history',
+  client_certificate: 'data-open-ipc',
+  equipment: 'data-equipment-detail',
+  safety: 'data-safety-id',
+  quality: 'data-quality-id',
+  'lab-test': 'data-lab-id',
+  correspondence: 'data-open',
+  attendance: 'data-attendance-review',
+  'site-advance-bill': 'data-site-review',
+  'head-office-payment': 'data-expense-payment',
+};
 async function openNotification(item) {
+  if (!item) return;
   try {
     if (!pageAllowed(item.target)) return toast('This item is no longer included in your access.');
-    if (item.kind === 'report') return await viewReport(item.id);
-    if (item.kind === 'task') return await viewTask(item.id);
-    if (item.kind === 'stock-count') selectMaterialSection('counts');
-    if (item.kind === 'lab-test') selectQualitySection('laboratory');
+    close();
     if (item.kind === 'stage') {
       page = 'Projects';
-      projectDashboardState = null;
-      await refresh();
-      await openProjectWorkspace(item.projectId, 'Timeline');
-      const stage = document.getElementById('milestone-' + item.id);
-      stage?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      stage?.classList.add('notification-highlight');
-      return;
+      projectDashboardState = { id: item.projectId, selected: 'Stage:' + item.id + ':Overview' };
+      history.pushState(
+        null,
+        '',
+        '#project/' +
+          encodeURIComponent(item.projectId) +
+          '?section=' +
+          encodeURIComponent(projectDashboardState.selected),
+      );
+      collapseMobileSidebar();
+      return await refresh();
     }
     page = item.target;
     projectDashboardState = null;
     search = '';
     filter = item.projectId || '';
     if (item.kind.startsWith('approval:')) tab = item.kind.split(':')[1];
-    history.pushState(null, '', pageRoute(page));
+    if (item.kind === 'report') tab = 'daily_reports';
+    const materialSection = materialNotificationSections[item.kind];
+    if (materialSection) selectMaterialSection(materialSection, filter);
+    if (item.kind === 'quality' || item.kind === 'lab-test')
+      selectQualitySection(item.kind === 'lab-test' ? 'laboratory' : 'inspections');
+    if (item.kind === 'invoice') selectAccountSection('Received POs', filter);
+    if (item.kind === 'finance-deadline') selectAccountSection('Treasury & Trade Finance', filter);
+    if (item.target === 'Finance') {
+      filter = '';
+      registerPage.select('expenses', { record_id: item.id });
+    }
+    if (item.kind === 'attendance' || item.kind === 'payroll')
+      selectLabourSection(item.kind === 'payroll' ? 'Payroll' : 'Attendance', filter, item.id);
+    if (location.hash !== pageRoute(page)) history.pushState(null, '', pageRoute(page));
     collapseMobileSidebar();
+    const generation = refreshGeneration + 1;
     await refresh();
-    const row =
-      document.querySelector('[data-record-id="' + CSS.escape(item.id) + '"]') ||
-      document.querySelector('[data-demand-detail="' + CSS.escape(item.id) + '"]')?.closest('tr');
-    row?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    row?.classList.add('notification-highlight');
+    if (refreshGeneration !== generation || page !== item.target) return;
+    if (item.kind === 'report') return await viewReport(item.id);
+    if (item.kind === 'task') return await viewTask(item.id);
+
+    const controlSection = controlNotificationSections[item.kind];
+    if (controlSection) document.querySelector(`[data-controls-tab="${controlSection}"]`)?.click();
+    const id = CSS.escape(
+      ['equipment', 'finance-deadline'].includes(item.kind) ? item.id.split(':')[0] : item.id,
+    );
+    const attribute = notificationDetailButtons[item.kind];
+    const button = attribute && document.querySelector(`[${attribute}="${id}"]`);
+    if (button) {
+      button.click();
+      if (item.kind === 'equipment')
+        document.querySelector('[data-equipment-tab="documents"]')?.click();
+      return;
+    }
+    const marker = document.querySelector(`[data-record-id="${id}"]`);
+    const record = marker?.closest('tr') || marker;
+    if (!record) return toast('This record is no longer available in the current register.');
+    record.closest('details')?.setAttribute('open', '');
+    revealTableRow(record);
+    record.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    record.classList.add('notification-highlight');
   } catch (error) {
     toast(error.message);
   }
@@ -5191,14 +5643,20 @@ async function openSearchRecord(item) {
     await searchNavigate('Equipment');
     return openEquipmentRecord(item.id);
   }
-  if (item.type === 'expenses') {
-    registerPage.select('expenses', { project_id: item.project_id, search: item.title });
-    await searchNavigate('Finance');
-    const row = document.querySelector('[data-record-id="' + CSS.escape(item.id) + '"]');
-    row?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    row?.classList.add('notification-highlight');
-    return;
-  }
+  if (item.type === 'expenses')
+    return openNotification({
+      id: item.id,
+      projectId: item.project_id,
+      target: 'Finance',
+      kind: 'expense',
+    });
+  if (item.type === 'site-advances')
+    return openNotification({
+      id: item.id,
+      projectId: item.project_id,
+      target: 'Site advances',
+      kind: 'site-advance-bill',
+    });
   if (item.type === 'materials') {
     await searchNavigate('Materials');
     const material = resourceData.materials.find((material) => material.id === item.id);
@@ -5209,11 +5667,11 @@ async function openSearchRecord(item) {
         '</h2><button type="button" data-close aria-label="Close material">×</button></div><div class="detail-body"><p>' +
         esc(pname(material.project_id)) +
         '</p><p>Current stock: <strong>' +
-        esc(material.stock) +
+        formatQuantity(material.stock) +
         ' ' +
         esc(material.unit) +
         '</strong><br>Minimum stock: ' +
-        esc(material.minimum) +
+        formatQuantity(material.minimum) +
         '<br>Store: ' +
         esc(material.store_location || 'Not recorded') +
         '<br>Specification: ' +
@@ -5236,7 +5694,7 @@ document.addEventListener('keydown', (event) => {
   }
 });
 let reminderPollBusy = false;
-setInterval(async () => {
+async function refreshAttention() {
   if (
     reminderPollBusy ||
     document.hidden ||
@@ -5287,4 +5745,5 @@ setInterval(async () => {
   } finally {
     reminderPollBusy = false;
   }
-}, 60000);
+}
+setInterval(refreshAttention, 60000);

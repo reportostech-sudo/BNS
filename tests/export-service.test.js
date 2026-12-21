@@ -37,6 +37,51 @@ test('PDF export is a multi-column PDF with report metadata', async () => {
   assert.match(result.filename, /daily-progress.*\.pdf$/);
 });
 
+test('register exports preserve labeled lines and make room for multiline rows', async () => {
+  const quantities = 'Delivered: 3,500 kg\nAccepted: 3,000 kg\nRejected: 500 kg';
+  const report = {
+    ...request,
+    title: 'Goods receipts',
+    layout: 'register',
+    headers: [
+      'Goods receipt',
+      'Material & supplier',
+      'Quantities',
+      'Store & receiver',
+      'Delivery balance',
+    ],
+    rows: [
+      [
+        'GRN-0001\nReceived: 2026-10-25',
+        'Reinforcement steel\nProfessional Steel',
+        quantities,
+        'Store / yard: Main store\nReceived by: Inspector',
+        'Balance pending\nInspection: Damaged in transit',
+      ],
+    ],
+  };
+  const { buffer } = await createExport({ ...report, format: 'xlsx' });
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(buffer);
+  const sheet = workbook.worksheets[0];
+  assert.equal(sheet.getCell('C5').value, quantities);
+  assert.equal(sheet.getCell('C5').alignment.wrapText, true);
+  assert.ok(sheet.getRow(5).height >= 48);
+  assert.equal(sheet.pageSetup.orientation, 'landscape');
+  const pdf = await createExport({ ...report, format: 'pdf' });
+  assert.equal(pdf.buffer.toString('latin1').match(/\/Type \/Page\b/g)?.length, 1);
+  const longNotes = await createExport({
+    ...report,
+    format: 'pdf',
+    rows: [
+      report.rows[0].map((value, index) =>
+        index === 4 ? 'Inspection line for this receipt\n'.repeat(100) : value,
+      ),
+    ],
+  });
+  assert.ok(longNotes.buffer.toString('latin1').match(/\/Type \/Page\b/g).length > 1);
+});
+
 test('exports reject unsupported formats and oversized tables', async () => {
   await assert.rejects(() => createExport({ ...request, format: 'csv' }), /PDF or Excel/);
   await assert.rejects(

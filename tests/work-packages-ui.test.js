@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
+import { formatQuantity } from '../public/ui-utils.js';
 const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 test('work packages show linked BOQ quantities and unallocated records without exposing other projects', () => {
   const ctx = {
+    formatQuantity,
     packageProgressSummary: () => '',
     data: {
       tasks: [

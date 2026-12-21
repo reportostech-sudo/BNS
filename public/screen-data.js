@@ -65,8 +65,8 @@ export async function loadScreenData({ page, api, can, pageAllowed, director }) 
       ['Procurement', 'Materials', 'Accounts'].includes(page)) &&
       pageAllowed('Procurement'),
   );
-  load('safety', 'safety', dashboard && can('view:safety'));
-  load('quality', 'quality', dashboard && can('view:quality'));
+  load('safety', 'safety', (dashboard || project) && can('view:safety'));
+  load('quality', 'quality', (dashboard || project) && can('view:quality'));
   load('packages', 'work-packages', project);
   load('users', 'users', director && ['Projects', 'Staff & teams', 'Settings'].includes(page));
   load('commerce', 'commerce', (project || page === 'Accounts') && can('view:commerce'));

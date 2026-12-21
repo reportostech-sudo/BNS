@@ -1,14 +1,14 @@
 # Site material use and returns
 
-Open **Materials → Site use & returns**, then select the project. Store balances continue to come from opening stock plus the stock movement ledger.
+Open **Materials → Issues & site use**, then select the project. Store balances continue to come from opening stock plus the stock movement ledger.
 
 ## Daily operation
 
 1. Receive goods into the site store through the existing GRN or stock receipt flow.
 2. Issue material to a named team or responsible person, using an issue reference. This deducts store stock and opens team custody. Approved material-demand stock issues also open custody.
 3. Against that issue, record quantities **Consumed**, **Waste** or **Returned**, with the work location/purpose, date, reference and optional work package. New references are prefilled on the screen. Each item retains its own unit; no incompatible-unit totals are created.
-4. Consumption does not deduct store stock again. Waste starts Pending and reserves quantity until another authorised person approves or rejects it. A linked return means the storekeeper has physically received material and automatically records a Return stock movement once.
-5. Check issue balances, the event table and correction activity. Returned, consumed, approved waste, pending waste and Legacy accounted quantities are shown separately. Unaccounted held = issued minus those quantities. Pending waste is reserved, so it is excluded from unaccounted held until rejected/cancelled.
+4. New consumption, waste and return entries start Pending and reserve the reported quantity until an authorised reviewer decides. Consumption uses the original issue deduction. Submit returns after the storekeeper physically receives the material. Approval creates one linked Return movement and increases available store stock.
+5. Check issue balances, the event table and correction activity. The issue table shows posted and pending quantities for consumption, waste and returns, plus Legacy accounted. Subtract all these quantities from the issue to calculate Unaccounted held. Rejection or cancellation releases the reservation.
 
 An event cannot exceed the issue’s unaccounted held quantity. Concurrent use is serialised under material-row locks. Repeating an identical active use request with its reference recovers the existing event; it does not create another return or stock movement. Changed requests or reversed/rejected/cancelled references require a new reference after checking history.
 
@@ -24,11 +24,11 @@ This manual baseline allows future use/returns only up to the confirmed remainin
 
 ## Reviews and corrections
 
-A recorder cannot approve their own waste, including an administrator. Another user with material-review rights must review it. The submitter can cancel their own Pending waste, releasing its reservation.
+A different user with material-review rights approves or rejects each submission with a reason. The submitter can cancel their own Pending entry. Previously posted consumption and return records remain Recorded.
 
-A manager can reverse a Recorded use/return or Approved waste with a reason. Original events and review history remain. Reversing a return creates a compensating Issue movement and requires enough store stock; it cannot make the store negative. That compensating issue does not create a second custody slip. Reverse later active use records before correcting a historical opening baseline.
+A manager can reverse a Recorded or Approved entry with a reason. Original events and review history remain. Reversing a return creates a compensating Issue movement and requires enough store stock; it cannot make the store negative. That compensating issue does not create a second custody slip. Reverse later active use records before correcting a historical opening baseline.
 
-Dashboard attention shows waste awaiting independent review. Recent/project activity includes material use and correction events, according to project access. Shared table controls provide pagination, search and exports.
+Notifications and Dashboard attention show consumption, waste and returns awaiting independent review. Open the alert to find the entry under Issues & site use. Recent/project activity includes material use and correction events, according to project access. Shared table controls provide pagination, search and exports.
 
 Default project managers, supervisors, engineers and storekeepers receive `record:material_use`; managers receive `manage:material_use`. Directors retain all permissions. Storekeeper/stock creation access is required to receive a return into the store. Existing explicit custom permission arrays require deliberate updates. Work-package choices contain identifiers and names, not budgets or contract rates.
 
@@ -52,7 +52,7 @@ Materials now separates Site stock, Requests & approval, Purchase & delivery, Re
 
 Site supervisors/managers/storekeepers submit requests with `create:procurement`. Assign `approve:procurement` to designated office reviewers in Staff & teams. Purchasing needs both `issue:purchase_orders` and `view:resource_costs`; receiving needs `receive:goods`; issuing/stock maintenance needs `create:materials`. Custom access remains explicit; this layout does not alter existing user permission arrays or project assignments. Reviewers remain recorded, with the existing administrator self-review exception. Purchase orders are not supplier payments; Accounts retains invoice matching, posting and payment.
 
-Accepted GRN quantities add stock once. Issues deduct store stock and open work-team custody. Consumption does not deduct stock a second time; returns increase stock once. Transfers retain their separate dispatch/receipt/correction workflow. No company records are created or changed by the layout update.
+Accepted GRN quantities add stock once. Issues deduct store stock and open work-team custody. Consumption does not deduct stock a second time; approved returns increase stock once. Transfers retain their separate dispatch/receipt/correction workflow. No company records are created or changed by the layout update.
 
 ## Partial PO deliveries (2026-10-31)
 
@@ -83,3 +83,10 @@ The account overview shows a notice and a link to the queue. The notification/at
 Prepare supplier invoice prefills the PO, project, accepted quantity, PO rate/tax and GRN references. The user must enter the actual supplier invoice number/date and verify details. A uniquely matching saved supplier is selected; ambiguous supplier records require deliberate selection. Creating a draft does not post a payable. Verify & post payable uses existing PO/GRN/invoice matching and permissions. Only a posted bill with an outstanding balance offers Record payment. These are accounting records, not bank transfers.
 
 Later accepted deliveries are detected against an existing invoice. Changed received quantities put the order into Receipt changed · review, and further allocation to a mismatching linked invoice is blocked until reviewed. The existing limit of one active invoice per PO remains; later deliveries require reconciliation of that invoice through the existing edit/void workflow. No supplier invoice or payment is generated automatically.
+
+## Refilling equipment from site fuel drums
+
+1. In **Materials → Equipment refills**, select **Add fuel drum**. Choose the project, enter a drum location such as **Drum 1**, and enter the opening litres and minimum stock. The drum also appears in **Site & office stock**. Use **Receive fuel** to record subsequent stock receipts, or select the same drum during the normal goods-receipt workflow.
+2. In **Equipment**, open the JCB, crane or other machine and select **Request fuel**. Enter the requested litres and the planned source. The request follows the existing fuel approval workflow.
+3. After approval and refilling, open **Materials → Equipment refills** as a storekeeper, or choose **Record refill** in the machine’s fuel history. Select the drum at the same project and enter the actual litres, refill date and internal fuel slip.
+4. Confirmation records the refill on the machine and deducts the same litres from the selected drum. The linked Issue appears in the stock ledger. The fuel purchase is recorded through the supplier workflow. A drum refill uses an internal stock slip. A fuel station refill still uses its receipt or invoice.

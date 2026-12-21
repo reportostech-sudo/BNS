@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createProcurement } from '../procurement.js';
-import { can } from '../access.js';
+import { can, effectivePermissions } from '../access.js';
 
 // These service tests must never read or write the workspace's persisted demo data.
 process.env.COMMERCE_EPHEMERAL = 'true';
@@ -99,6 +99,16 @@ test('material request requires project verification then independent Head Offic
     service.handle({
       path: `/api/procurement/requests/${created.id}`,
       method: 'PATCH',
+      body: { action: 'verify', quantity: 100 },
+      user: { ...requester, permissions: ['verify:procurement'] },
+      allowed,
+    }),
+    /different authorized user/,
+  );
+  await assert.rejects(
+    service.handle({
+      path: `/api/procurement/requests/${created.id}`,
+      method: 'PATCH',
       body: { action: 'approve', quantity: 90 },
       user: headOffice,
       allowed,
@@ -114,6 +124,16 @@ test('material request requires project verification then independent Head Offic
   });
   assert.equal(verified.status, 'Head Office Review');
   assert.equal(verified.verified_quantity, 95);
+  await assert.rejects(
+    service.handle({
+      path: `/api/procurement/requests/${created.id}`,
+      method: 'PATCH',
+      body: { action: 'approve', quantity: 95 },
+      user: { ...manager, permissions: ['approve:procurement'] },
+      allowed,
+    }),
+    /different user/,
+  );
   await assert.rejects(
     service.handle({
       path: `/api/procurement/requests/${created.id}`,
@@ -339,8 +359,16 @@ test('RFQ compares supplier quotations and locks the PO to an independently appr
   );
   assert.equal(recommended.status, 'Pending Award');
   await assert.rejects(
-    call(`/api/procurement/rfqs/${rfq.id}`, 'PATCH', { action: 'approve' }, headOffice),
-    /approval access denied|different authorized user/,
+    call(
+      `/api/procurement/rfqs/${rfq.id}`,
+      'PATCH',
+      { action: 'approve' },
+      {
+        ...headOffice,
+        permissions: [...effectivePermissions(headOffice), 'approve:sourcing'],
+      },
+    ),
+    /different authorized user/,
   );
   const awarded = await call(
     `/api/procurement/rfqs/${rfq.id}`,

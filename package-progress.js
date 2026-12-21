@@ -27,7 +27,8 @@ export function calculatePackageProgress(
   projectId,
   codes,
   stages,
-  asOf = new Date(Date.now() + 20700000).toISOString().slice(0, 10),
+  asOf = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kathmandu' }).format(new Date()),
+  holidays = [],
 ) {
   const active = codes.filter((p) => p.project_id === projectId && p.active !== false);
   if (!active.length) return null;
@@ -45,8 +46,8 @@ export function calculatePackageProgress(
     if (asOf >= end) return 100;
     try {
       return pct(
-        (stageDayCount(start, asOf, m.work_calendar || 'all') /
-          Math.max(1, stageDayCount(start, end, m.work_calendar || 'all'))) *
+        (stageDayCount(start, asOf, m.work_calendar || 'all', holidays) /
+          Math.max(1, stageDayCount(start, end, m.work_calendar || 'all', holidays))) *
           100,
       );
     } catch {

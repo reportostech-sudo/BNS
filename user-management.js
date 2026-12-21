@@ -5,6 +5,7 @@ export function publicUser(u, members) {
   const { password_hash, ...safe } = u;
   return {
     ...safe,
+    head_office_accounts: u.head_office_accounts === true,
     permissions: u.permissions ?? null,
     effective_permissions: effectivePermissions(u),
     project_ids: members.filter((m) => m.user_id === u.id).map((m) => m.project_id),
@@ -90,7 +91,16 @@ export function validateUser(body, projects, existing) {
       Error('Expense submission or approval also requires View financial expenses.'),
       { status: 400 },
     );
-  return { name, email, role, active: body.active !== false, permissions };
+  if (
+    (body.head_office_accounts !== undefined && typeof body.head_office_accounts !== 'boolean') ||
+    (body.head_office_accounts === true && role !== 'accountant')
+  )
+    throw Object.assign(Error('Head Office accounting scope requires the Accountant role.'), {
+      status: 400,
+    });
+  const head_office_accounts =
+    role === 'accountant' && (body.head_office_accounts ?? existing?.head_office_accounts ?? false);
+  return { name, email, role, active: body.active !== false, permissions, head_office_accounts };
 }
 export async function saveUser({ pool, memory, body, existing, hash, actor }) {
   const projects = pool ? (await pool.query('SELECT id FROM projects')).rows : memory.projects;
@@ -107,19 +117,20 @@ export async function saveUser({ pool, memory, body, existing, hash, actor }) {
       await client.query('BEGIN');
       if (existing)
         await client.query(
-          'UPDATE users SET name=$1,email=$2,role=$3,active=$4,permissions=$5 WHERE id=$6',
+          'UPDATE users SET name=$1,email=$2,role=$3,active=$4,permissions=$5,head_office_accounts=$6 WHERE id=$7',
           [
             clean.name,
             clean.email,
             clean.role,
             clean.active,
             JSON.stringify(clean.permissions),
+            clean.head_office_accounts,
             id,
           ],
         );
       else
         await client.query(
-          'INSERT INTO users(id,name,email,role,active,permissions,password_hash) VALUES($1,$2,$3,$4,$5,$6,$7)',
+          'INSERT INTO users(id,name,email,role,active,permissions,head_office_accounts,password_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
           [
             id,
             clean.name,
@@ -127,6 +138,7 @@ export async function saveUser({ pool, memory, body, existing, hash, actor }) {
             clean.role,
             clean.active,
             JSON.stringify(clean.permissions),
+            clean.head_office_accounts,
             row.password_hash,
           ],
         );

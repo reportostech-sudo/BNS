@@ -17,27 +17,28 @@ const working = (d, c) =>
   c === 'all' ||
   (c === 'sat' && d.getUTCDay() !== 6) ||
   (c === 'sat_sun' && ![0, 6].includes(d.getUTCDay()));
-export function stageFinish(start, days, calendar = 'all') {
+export function stageFinish(start, days, calendar = 'all', holidays = []) {
   if (!Object.hasOwn(stageCalendars, calendar)) throw Error('Choose a working calendar');
   if (!/^\d+$/.test(String(days)) || Number(days) < 1 || Number(days) > 3660)
     throw Error('Target must be 1–3660 whole working days');
   const d = day(start);
-  if (!working(d, calendar)) throw Error('Choose a start date that is a working day');
+  if (!working(d, calendar) || holidays.includes(start))
+    throw Error('Choose a start date that is a working day');
   let left = Number(days) - 1;
   while (left) {
     d.setUTCDate(d.getUTCDate() + 1);
-    if (working(d, calendar)) left--;
+    if (working(d, calendar) && !holidays.includes(d.toISOString().slice(0, 10))) left--;
   }
   return d.toISOString().slice(0, 10);
 }
-export function stageDayCount(start, end, calendar = 'all') {
+export function stageDayCount(start, end, calendar = 'all', holidays = []) {
   if (!Object.hasOwn(stageCalendars, calendar)) throw Error('Choose a working calendar');
   const d = day(start),
     last = day(end);
   if (last < d) throw Error('Stage finish must follow start');
   let n = 0;
   while (d <= last) {
-    if (working(d, calendar)) n++;
+    if (working(d, calendar) && !holidays.includes(d.toISOString().slice(0, 10))) n++;
     d.setUTCDate(d.getUTCDate() + 1);
   }
   return n;

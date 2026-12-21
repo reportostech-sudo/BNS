@@ -68,17 +68,21 @@ export async function maintenanceAction({
   }
   const request = (await rows('equipment_maintenance_requests', db)).find((r) => r.id === id),
     equipment = request && (await rows('equipment', db)).find((e) => e.id === request.equipment_id);
+  const reviewing = ['Approved', 'Rejected'].includes(body.status);
   if (
     !request ||
     !equipment ||
-    (field ? equipment.assigned_user_id !== user.id : !allowed(request.project_id))
+    (field && !reviewing
+      ? equipment.assigned_user_id !== user.id
+      : !allowed(request.project_id) && !(field && equipment.assigned_user_id === user.id))
   )
     fail('Maintenance request not found', 404);
   let changes;
-  if (['Approved', 'Rejected'].includes(body.status)) {
+  if (reviewing) {
     if (!can(user, 'approve:equipment_logs') || !allowed(request.project_id))
       fail('Maintenance approval access denied', 403);
-    if (request.requested_by === user.id) fail('Independent approval is required', 403);
+    if (body.status === 'Rejected' && request.requested_by === user.id)
+      fail('A requester cannot reject their own maintenance request', 403);
     if (request.status !== 'Pending') fail('Only pending requests can be reviewed', 409);
     changes = {
       status: body.status,

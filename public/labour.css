@@ -7,3 +7,341 @@
 /* One clear entry point for labour records */
 .record-action-menu{position:relative}.record-action-menu>summary{list-style:none}.record-action-menu>summary::-webkit-details-marker{display:none}.record-action-popover{position:absolute;right:0;top:calc(100% + 8px);z-index:8;width:290px;padding:8px;background:#fff;border:1px solid #dce5da;border-radius:10px;box-shadow:0 16px 42px #153e3426}.record-action-popover button{display:block;width:100%;padding:12px;text-align:left;border-radius:7px;background:transparent;color:#315840}.record-action-popover button:hover,.record-action-popover button:focus-visible{background:#eef4eb}.record-action-popover strong,.record-action-popover small{display:block}.record-action-popover strong{font-size:14px}.record-action-popover small{margin-top:4px;color:#71816b;font-size:12px;line-height:1.45}
 @media(max-width:600px){.record-action-menu,.record-action-menu>summary{width:100%}.record-action-popover{position:fixed;left:12px;right:12px;bottom:18px;top:auto;width:auto;z-index:19}.record-action-popover button{min-height:62px}}
+
+.labour-mobile-nav,
+.labour-quick-muster,
+.labour-filter-context {
+  display: none;
+}
+.labour-register-controls,
+.labour-register-controls .labour-filters,
+.labour-dates {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.labour-register-controls {
+  margin: 16px 0;
+}
+.labour-register-controls > input {
+  flex: 1 1 170px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid #dce5da;
+  border-radius: 8px;
+  background: white;
+  font: inherit;
+}
+.labour-register-controls .labour-filters {
+  margin: 0;
+}
+.labour-filter-panel[open] > summary {
+  display: none;
+}
+.labour-register-title {
+  margin: 20px 0 10px;
+  font-size: 19px;
+}
+.labour-pay-summary,
+.labour-register-help {
+  padding: 12px 14px;
+  border: 1px solid #dce5da;
+  border-radius: 9px;
+  background: white;
+}
+.labour-pay-summary > summary,
+.labour-register-help > summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: #315940;
+}
+.labour-pay-summary .labour-stats {
+  margin: 12px 0 0;
+}
+.labour-register-help {
+  margin: 16px 0;
+}
+.labour-register-help p {
+  margin-bottom: 0;
+}
+.labour-muster-note {
+  padding: 0 12px;
+  border: 1px solid #dce5da;
+  border-radius: 8px;
+  background: #f8faf6;
+}
+.labour-muster-note summary {
+  min-height: 44px;
+  padding: 10px 0;
+  cursor: pointer;
+  color: #315940;
+  font-weight: 600;
+}
+.labour-muster-note .field {
+  padding-bottom: 12px;
+}
+.labour-muster-heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+.labour-muster-heading h3 {
+  margin: 0;
+}
+.labour-muster-heading small {
+  color: #516b56;
+  font-weight: 600;
+}
+.field:has(select:not(:required)) > .attendance-stage-help {
+  display: none;
+}
+#labour-form .muster-row {
+  grid-template-columns: minmax(120px, 2fr) 100px 100px 78px 78px;
+}
+
+@media (max-width: 750px) {
+  .labour-workspace .labour-heading {
+    gap: 14px;
+  }
+  .labour-workspace .labour-heading h1 {
+    margin: 0;
+  }
+  .labour-actions {
+    display: flex;
+    gap: 8px;
+    width: 100%;
+  }
+  .labour-actions > * {
+    flex: 1;
+    min-width: 0;
+  }
+  .labour-actions .labour-quick-muster {
+    display: block;
+  }
+  .labour-actions summary {
+    text-align: center;
+  }
+  .labour-actions .labour-more-actions {
+    border: 1px solid #ccdcca;
+    background: white;
+    color: #315940;
+  }
+  .labour-actions .record-action-popover {
+    position: absolute;
+    inset: calc(100% + 6px) 0 auto auto;
+    width: min(280px, calc(100vw - 24px));
+  }
+  .labour-actions .labour-menu-muster,
+  .labour-workspace .labour-desktop-nav {
+    display: none;
+  }
+
+  .labour-mobile-nav {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(84px, 0.85fr);
+    gap: 4px;
+    padding: 4px;
+    border: 1px solid #d8e4d5;
+    border-radius: 10px;
+    background: #eaf1e7;
+  }
+  .labour-mobile-nav button,
+  .labour-mobile-nav select {
+    min-width: 0;
+    min-height: 44px;
+    padding: 6px;
+    border-radius: 7px;
+    background: transparent;
+    color: #315940;
+    font-size: 14px;
+    font-weight: 650;
+  }
+  .labour-mobile-nav select {
+    font-size: 16px;
+    border: 1px solid #d0dfcf;
+    background: white;
+  }
+  .labour-mobile-nav button.active {
+    background: #24543f;
+    color: white;
+  }
+
+  .labour-register-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+    margin: 12px 0;
+  }
+  .labour-register-controls:has(.labour-filter-panel[open]) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .labour-register-controls > input {
+    width: 100%;
+    font-size: 16px;
+  }
+  .labour-filter-panel {
+    border: 1px solid #dce5da;
+    border-radius: 8px;
+    background: white;
+  }
+  .labour-filter-panel > summary,
+  .labour-filter-panel[open] > summary {
+    display: list-item;
+    min-height: 44px;
+    padding: 10px;
+    color: #315940;
+    cursor: pointer;
+    font-weight: 650;
+    list-style-position: inside;
+  }
+  .labour-filter-context {
+    display: block;
+    grid-column: 1 / -1;
+    color: #516b56;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+  .labour-register-controls .labour-filters {
+    display: grid;
+    gap: 10px;
+    padding: 12px;
+    border-top: 1px solid #e4ebe1;
+  }
+  .labour-register-controls .labour-dates {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .labour-register-controls .labour-filters label {
+    min-width: 0;
+    font-weight: 600;
+  }
+  .labour-register-controls .labour-filters :is(input, select) {
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+    font-size: 16px;
+  }
+
+  .labour-workspace .labour-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin: 12px 0;
+  }
+  .labour-workspace .labour-stats .stat {
+    padding: 12px;
+    overflow-wrap: anywhere;
+  }
+  .labour-workspace .labour-stats .stat-value {
+    font-size: 21px;
+  }
+  .labour-workspace .labour-stats .stat-foot {
+    font-size: 12px;
+  }
+  .labour-pay-summary,
+  .labour-register-help {
+    padding: 0 12px;
+  }
+  .labour-pay-summary > summary,
+  .labour-register-help > summary {
+    min-height: 44px;
+    padding: 12px 0;
+  }
+  .labour-register-help p {
+    padding-bottom: 12px;
+  }
+
+  .labour-workspace .labour-data-table.table-wrap {
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+  .labour-workspace .data-table-controls,
+  .labour-workspace .table-pagination {
+    border: 1px solid #dce5da;
+    border-radius: 8px;
+  }
+  .labour-workspace .table-pagination {
+    margin-top: 12px;
+  }
+  .labour-workspace :is(.labour-workers-table, .labour-attendance-table) td:has(.labour-person)::before,
+  .labour-workspace .labour-attendance-table td:first-child::before,
+  .labour-workspace .labour-workers-table td[data-label="Account"]::before,
+  .labour-workspace .labour-data-table td:has(.labour-row-actions)::before,
+  .labour-workspace td:has(.labour-row-actions:empty) {
+    display: none;
+  }
+  .labour-workspace .labour-attendance-table td:first-child {
+    color: #516b56;
+    font-size: 12px;
+    font-weight: 650;
+  }
+  .labour-workspace .labour-person {
+    font-size: 17px;
+    text-decoration: none;
+  }
+  .labour-workspace td[data-label="Work & status"] {
+    grid-column: 1 / -1;
+  }
+  .labour-workspace .labour-row-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-top: 12px;
+    border-top: 1px solid #e4ebe1;
+  }
+  .labour-row-actions .linkbutton {
+    flex: 1 1 auto;
+    padding: 8px 10px;
+    border: 1px solid #dce5da;
+    border-radius: 8px;
+    background: #f5f8f3;
+    font-weight: 600;
+  }
+  .labour-row-actions .labour-primary-action {
+    flex: 1 1 100%;
+    border-color: #cee1cc;
+    background: #eaf3e7;
+    color: #24543f;
+  }
+  .labour-row-actions .attendance-block-reason {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+
+  #labour-form .muster-wrap {
+    min-width: 0;
+    overflow: visible;
+  }
+  #muster-rows {
+    display: grid;
+    gap: 10px;
+  }
+  #labour-form .muster-row {
+    min-width: 0;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    padding: 12px;
+    border: 1px solid #dce5da;
+    border-radius: 9px;
+    background: #f8faf6;
+  }
+  #labour-form .muster-row .check-row {
+    min-height: 44px;
+    color: #254f3b;
+    font-size: 15px;
+    font-weight: 650;
+  }
+  #labour-form .muster-row .check-row small {
+    font-weight: 400;
+  }
+  #labour-form .muster-row :is(select, input:not([type="checkbox"])) {
+    min-height: 44px;
+    background: white;
+    font-size: 16px;
+  }
+}

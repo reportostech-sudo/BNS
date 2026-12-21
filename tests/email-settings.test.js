@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, readFile, stat } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, readdir, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createEmailSettings, loadEmailEnvironment } from '../email-settings.js';
@@ -111,4 +111,30 @@ test('invalid settings and production preview cannot be persisted', async () => 
     /Enter the SMTP password/,
   );
   assert.equal((await smtp.get(director)).host, 'smtp.example.com');
+});
+
+test('purchase order email preview contains the generated PDF attachment', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'nirman-email-po-'));
+  try {
+    const service = createEmailSettings({ env: {}, root });
+    await service.save(director, preview);
+    const message = {
+      to: 'buyer@example.test',
+      subject: 'Purchase order PO-42',
+      text: 'Please find the purchase order attached.',
+      file: { filename: 'PO-42.pdf', buffer: Buffer.from('%PDF-1.7 test') },
+    };
+    const result = await service.sendDocument(message);
+    assert.equal(result.preview, true);
+    const previewRoot = join(root, 'email-preview');
+    const [name] = await readdir(previewRoot);
+    const saved = JSON.parse(await readFile(join(previewRoot, name), 'utf8'));
+    assert.equal(saved.to, message.to);
+    assert.equal(saved.subject, message.subject);
+    assert.equal(saved.attachments[0].filename, message.file.filename);
+    assert.equal(saved.attachments[0].contentType, 'application/pdf');
+    assert.deepEqual(Buffer.from(saved.attachments[0].content.data), message.file.buffer);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

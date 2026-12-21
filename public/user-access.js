@@ -4,6 +4,14 @@ const esc = (v) =>
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
   );
 const roleName = (r) => r.replaceAll('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+const officeFleetPermissions = [
+  'access:head_office_equipment',
+  'create:equipment',
+  'submit:equipment_logs',
+  'approve:equipment_logs',
+  'view:vehicle_monitoring',
+  'manage:vehicle_trackers',
+];
 const permissionGroups = [
   {
     name: 'Projects & collaboration',
@@ -84,8 +92,16 @@ const permissionGroups = [
   },
   {
     name: 'Equipment',
-    description: 'Equipment records, operating logs and approvals.',
-    permissions: ['create:equipment', 'submit:equipment_logs', 'approve:equipment_logs'],
+    description:
+      'Equipment records, operating logs and approvals. Enable Head Office fleet access to extend these permissions to the office.',
+    permissions: [
+      'create:equipment',
+      'access:head_office_equipment',
+      'submit:equipment_logs',
+      'approve:equipment_logs',
+      'view:vehicle_monitoring',
+      'manage:vehicle_trackers',
+    ],
   },
   {
     name: 'Accounts & expenses',
@@ -96,8 +112,12 @@ const permissionGroups = [
       'create:bills',
       'post:bills',
       'create:payments',
+      'reconcile:bank',
+      'manage:finance_instruments',
       'void:commerce',
       'view:expenses',
+      'issue:site_advances',
+      'approve:site_advances',
       'create:expenses',
       'approve:expenses',
     ],
@@ -122,7 +142,7 @@ function groupedPermissions(labels) {
     : groups;
 }
 export function usersPanel(users, projects) {
-  return `<div class="card users-card"><div class="card-head"><div><h2>Team accounts & permissions</h2><p>Create login accounts for managers, supervisors, drivers and other team members. Assign their projects, roles and permissions here.</p></div><button class="btn" data-create="users">+ Create user & login</button></div><div class="table-wrap"><table><thead><tr><th>Team member</th><th>Role</th><th>Assigned projects</th><th>Access</th><th></th></tr></thead><tbody>${users.map((u) => `<tr><td><strong>${esc(u.name)}</strong><small>Login: ${esc(u.username || u.email)}</small>${u.username ? `<small>${esc(u.email)}</small>` : ''}</td><td>${esc(roleName(u.role))}</td><td>${u.role === 'director' ? 'All projects' : u.project_ids.map((id) => esc(projects.find((p) => p.id === id)?.name || 'Unknown project')).join('<br>') || 'No projects assigned'}</td><td><span class="badge ${u.active ? 'Active' : 'Rejected'}">${u.active ? 'Active' : 'Inactive'}</span><br><small>${u.permissions === null ? 'Role defaults' : u.permissions.length + ' assigned permissions'}</small><br><small>Project values: ${(u.effective_permissions || []).includes('view:project_values') ? 'Visible' : 'Hidden'}</small></td><td><button class="linkbutton" data-edit-user="${u.id}">Edit access</button>${u.active ? `<button class="linkbutton danger-link" data-reset-user-password="${u.id}">Reset password</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">No team accounts yet. Add a team member to get started.</td></tr>'}</tbody></table></div></div>`;
+  return `<div class="card users-card"><div class="card-head"><div><h2>Team accounts & permissions</h2><p>Create login accounts for managers, supervisors, drivers and other team members. Assign their projects, roles and permissions here.</p></div><button class="btn" data-create="users">+ Create user & login</button></div><div class="table-wrap"><table><thead><tr><th>Team member</th><th>Role</th><th>Assigned projects</th><th>Access</th><th></th></tr></thead><tbody>${users.map((u) => `<tr><td><strong>${esc(u.name)}</strong><small>Login: ${esc(u.username || u.email)}</small>${u.username ? `<small>${esc(u.email)}</small>` : ''}</td><td>${u.head_office_accounts ? 'Head Office Accountant' : esc(roleName(u.role))}</td><td>${u.role === 'director' ? 'All projects' : u.head_office_accounts ? 'All sites and Head Office for accounting' : u.project_ids.map((id) => esc(projects.find((p) => p.id === id)?.name || 'Unknown project')).join('<br>') || 'No projects assigned'}</td><td><span class="badge ${u.active ? 'Active' : 'Rejected'}">${u.active ? 'Active' : 'Inactive'}</span><br><small>${u.permissions === null ? 'Role defaults' : u.permissions.length + ' assigned permissions'}</small><br><small>Project values: ${(u.effective_permissions || []).includes('view:project_values') ? 'Visible' : 'Hidden'}</small></td><td><button class="linkbutton" data-edit-user="${u.id}">Edit access</button>${u.active ? `<button class="linkbutton danger-link" data-reset-user-password="${u.id}">Reset password</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">No team accounts yet. Add a team member to get started.</td></tr>'}</tbody></table></div></div>`;
 }
 
 export function openUserPasswordReset({ api, user, modal, close, toast }) {
@@ -159,12 +179,22 @@ export function openUserEditor({ api, projects, existing, catalog, modal, close,
       .map((r) => `<option value="${r}" ${r === role ? 'selected' : ''}>${roleName(r)}</option>`)
       .join(
         '',
-      )}</select></label><label class="check-row"><input type="checkbox" name="active" ${existing?.active === false ? '' : 'checked'}> Account active</label><fieldset class="access-section wide"><legend>Assigned projects</legend><p>Access is limited to these projects. Directors can access all projects.</p>${projects.length ? projects.map((p) => `<label class="check-row"><input type="checkbox" name="project_ids" value="${p.id}" ${assigned.has(p.id) ? 'checked' : ''}>${esc(p.name)}</label>`).join('') : '<p>Create a project before assigning a site team.</p>'}</fieldset><fieldset class="access-section wide"><legend>Permissions</legend><p>Choose exactly what this person can do in their assigned projects.</p><button type="button" class="linkbutton" id="reset-role">Use role defaults</button><div id="permission-options"></div><p>All assigned projects remain visible. Enable View project contract values and portfolio total to show contract amounts; it is off by default for project managers. Accounts, expenses and labour payments have separate permissions. Users cannot approve their own submissions.</p></fieldset></div><p class="form-error" id="user-error" role="alert"></p><div class="modal-footer"><button class="btn secondary" id="cancel-user" type="button">Cancel</button><button class="btn" type="submit">${existing ? 'Save access' : 'Create account'}</button></div></form>`,
+      )}</select></label><label class="check-row"><input type="checkbox" name="active" ${existing?.active === false ? '' : 'checked'}> Account active</label><fieldset class="access-section wide"><legend>Assigned projects</legend><div id="head-office-accounting" hidden><label class="check-row"><input type="checkbox" name="head_office_accounts" ${existing?.head_office_accounts ? 'checked' : ''}> Head Office accounting</label><p>Accounts, project expenses, and site advance visibility cover every current and future site and Head Office. Other work areas use the project assignments below.</p></div><p>Assign the projects this person works on. Directors can access all projects.</p>${projects.length ? projects.map((p) => `<label class="check-row"><input type="checkbox" name="project_ids" value="${p.id}" ${assigned.has(p.id) ? 'checked' : ''}>${esc(p.name)}</label>`).join('') : '<p>Create a project before assigning a site team.</p>'}</fieldset><fieldset class="access-section wide"><legend>Permissions</legend><p>Choose exactly what this person can do in their assigned projects.</p><div class="actions"><button type="button" class="linkbutton" id="reset-role">Use role defaults</button><button type="button" class="btn secondary" id="add-head-office-fleet">Add Head Office fleet permissions</button></div><div id="permission-options"></div><p>All assigned projects remain visible. Enable View project contract values and portfolio total to show contract amounts; it is off by default for project managers. Accounts, expenses and labour payments have separate permissions. Users cannot approve their own submissions.</p></fieldset></div><p class="form-error" id="user-error" role="alert"></p><div class="modal-footer"><button class="btn secondary" id="cancel-user" type="button">Cancel</button><button class="btn" type="submit">${existing ? 'Save access' : 'Create account'}</button></div></form>`,
   );
   const form = document.querySelector('#user-access-form'),
-    roleSelect = form.elements.role;
+    roleSelect = form.elements.role,
+    headOffice = form.elements.head_office_accounts;
+  const defaults = () =>
+    roleSelect.value === 'accountant' && headOffice.checked
+      ? catalog.head_office_accountant_defaults || catalog.role_defaults.accountant
+      : catalog.role_defaults[roleSelect.value];
+  const matchesDefaults = (values, preset) =>
+    values.size === preset.length && preset.every((permission) => values.has(permission));
   function draw() {
     const director = roleSelect.value === 'director';
+    headOffice.disabled = roleSelect.value !== 'accountant';
+    document.querySelector('#head-office-accounting').hidden = headOffice.disabled;
+    document.querySelector('#add-head-office-fleet').disabled = director;
     document.querySelector('#permission-options').innerHTML = groupedPermissions(
       catalog.permission_labels,
     )
@@ -181,6 +211,10 @@ export function openUserEditor({ api, projects, existing, catalog, modal, close,
     document.querySelectorAll('.permission-group').forEach((group) => {
       group.addEventListener('change', () => {
         const inputs = [...group.querySelectorAll('[name="permissions"]')];
+        for (const input of inputs) {
+          if (input.checked) selected.add(input.value);
+          else selected.delete(input.value);
+        }
         group.querySelector('[data-permission-count]').textContent =
           inputs.filter((input) => input.checked).length + ' of ' + inputs.length;
       });
@@ -188,11 +222,23 @@ export function openUserEditor({ api, projects, existing, catalog, modal, close,
     form.querySelectorAll('[name="project_ids"]').forEach((el) => (el.disabled = director));
   }
   roleSelect.onchange = () => {
-    selected = new Set(catalog.role_defaults[roleSelect.value]);
+    if (roleSelect.value !== 'accountant') headOffice.checked = false;
+    selected = new Set(defaults());
+    draw();
+  };
+  headOffice.onchange = () => {
+    const previousPreset = headOffice.checked
+      ? catalog.role_defaults.accountant
+      : catalog.head_office_accountant_defaults || catalog.role_defaults.accountant;
+    if (matchesDefaults(selected, previousPreset)) selected = new Set(defaults());
     draw();
   };
   document.querySelector('#reset-role').onclick = () => {
-    selected = new Set(catalog.role_defaults[roleSelect.value]);
+    selected = new Set(defaults());
+    draw();
+  };
+  document.querySelector('#add-head-office-fleet').onclick = () => {
+    for (const permission of officeFleetPermissions) selected.add(permission);
     draw();
   };
   document.querySelector('#cancel-user').onclick = close;
@@ -220,7 +266,11 @@ export function openUserEditor({ api, projects, existing, catalog, modal, close,
         role: fd.get('role'),
         active: fd.has('active'),
         project_ids: fd.getAll('project_ids'),
-        permissions: fd.get('role') === 'director' ? null : permissions,
+        head_office_accounts: fd.has('head_office_accounts'),
+        permissions:
+          fd.get('role') === 'director' || matchesDefaults(new Set(permissions), defaults())
+            ? null
+            : permissions,
       });
       close();
       await refresh();

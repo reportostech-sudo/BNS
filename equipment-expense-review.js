@@ -22,6 +22,8 @@ export async function reviewEquipmentExpense({
   if (!source || !allowed(source.project_id)) fail('Expense not found', 404);
   if (source.status !== (kind === 'fuel' ? 'Fulfilled' : 'Completed'))
     fail('Complete the refill or repair first', 409);
+  if (kind === 'fuel' && source.stock_movement_id)
+    fail('Site drum refills are recorded in the stock ledger', 409);
   const existing = (await rows('equipment_expense_reviews', db)).find((r) => r.id === id),
     review = existing || {
       id,

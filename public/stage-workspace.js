@@ -1,3 +1,4 @@
+import { formatQuantity } from './ui-utils.js';
 import { loadStageChat } from './stage-chat.js?v=stagephotos2';
 import { newSubmissionId } from './field-drafts.js?v=machineretry1';
 const e = (v) =>
@@ -103,8 +104,9 @@ export async function loadStageWorkspace(ctx) {
       event.preventDefault();
       event.submitter.disabled = true;
       try {
-        await save(Object.fromEntries(new FormData(f)));
+        const submitted = await save(Object.fromEntries(new FormData(f)));
         close();
+        if (submitted?.offline_queued) return;
         await refresh();
         toast('Stage record saved');
       } catch (error) {
@@ -353,7 +355,7 @@ export async function loadStageWorkspace(ctx) {
           ['Request', 'Item / quantity', 'Required', 'Status'],
           requests.map((r) => [
             e(r.request_no),
-            e(r.item_description) + '<br>' + e(r.quantity) + ' ' + e(r.unit),
+            e(r.item_description) + '<br>' + formatQuantity(r.quantity) + ' ' + e(r.unit),
             date(r.required_date),
             e(r.status),
           ]),
@@ -364,7 +366,7 @@ export async function loadStageWorkspace(ctx) {
           receipts.map((r) => [
             e(r.grn_no),
             date(r.receipt_date),
-            e(r.accepted_quantity) + ' / ' + e(r.rejected_quantity),
+            formatQuantity(r.accepted_quantity) + ' / ' + formatQuantity(r.rejected_quantity),
           ]),
         ) +
         '<h3>Stage material usage</h3>' +
@@ -375,7 +377,7 @@ export async function loadStageWorkspace(ctx) {
             return [
               date(v.event_date),
               e(issue?.material_name || 'Material') + '<br>' + e(issue?.reference),
-              e(v.type) + ' · ' + e(v.quantity) + ' ' + e(issue?.unit),
+              e(v.type) + ' · ' + formatQuantity(v.quantity) + ' ' + e(issue?.unit),
               e(v.note),
               e(v.status),
             ];

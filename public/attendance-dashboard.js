@@ -107,8 +107,9 @@ export function openDashboardAttendance({
     }
     event.submitter.disabled = true;
     try {
-      await api('labour/muster', 'POST', { work_date: day, entries });
+      const submitted = await api('labour/muster', 'POST', { work_date: day, entries });
       close();
+      if (submitted?.offline_queued) return;
       await refresh();
       toast('Attendance recorded for ' + entries.length + ' workers');
       if (onSaved) await onSaved();

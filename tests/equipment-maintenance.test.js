@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { maintenanceAction } from '../equipment-maintenance.js';
-test('maintenance request requires independent approval and completion within budget', async () => {
+test('maintenance request requires authorized approval and completion within budget', async () => {
   const tables = {
       equipment: [{ id: 'machine', project_id: 'project', assigned_user_id: 'driver' }],
       equipment_maintenance_requests: [],

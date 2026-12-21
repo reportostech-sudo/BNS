@@ -1,11 +1,16 @@
+import { startGt06Listener } from './gt06-listener.js';
+import { createVehicleMonitoring } from './vehicle-monitoring.js';
 import { productionUpdate } from './production-updates.js';
 import { createWorkspaceSearch } from './workspace-search.js';
 import { createApprovalReminders } from './approval-reminders.js';
 import { createDashboardPreferences } from './dashboard-preferences.js';
+import { createPlanning } from './portfolio-planning.js';
+import { createPortfolio } from './portfolio.js';
 import { createAttention } from './attention.js';
 import { overviewData, publicRecord, canReadRegister } from './overview-data.js';
 import { hashPassword as hash, verifyPassword as verify } from './passwords.js';
 import { createRecordStore } from './record-store.js';
+import { createSiteAdvances } from './site-advances.js';
 import { withRequestContext, logError, instrumentPool } from './observability.js';
 import { validateProductionEnvironment } from './production-config.js';
 import { createProjectDocuments } from './project-documents.js';
@@ -47,6 +52,9 @@ import { createCommerce } from './commerce.js';
 import {
   can,
   effectivePermissions,
+  equipmentAccessScope,
+  hasCompanyAccountingScope,
+  headOfficeAccountantDefaults,
   roleDefaults,
   permissionLabels,
   projectForUser,
@@ -54,6 +62,7 @@ import {
 import { saveUser, publicUser } from './user-management.js';
 import { createAiAssistant } from './ai-assistant.js';
 import { createEmailSettings } from './email-settings.js';
+import { validEmailRecipient } from './email.js';
 import { createExport } from './export-service.js';
 validateProductionEnvironment();
 const nodeMajor = Number.parseInt(process.versions.node.split('.')[0], 10);
@@ -70,13 +79,19 @@ if (process.env.DATABASE_URL && !process.env.SESSION_SECRET) {
 }
 if (startupHealthNotes.length) console.info(`Startup health: ${startupHealthNotes.join(' | ')}`);
 const publicAssetPattern = /^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:css|html|js|svg|webmanifest)$/;
+const googleMapsKey = process.env.GOOGLE_MAPS_BROWSER_KEY?.trim();
+const googleMapsConfig = googleMapsKey ? { browser_key: googleMapsKey } : null;
+const mapsDomains = 'https://*.googleapis.com https://*.gstatic.com https://*.google.com';
 const publicAssets = new Map();
 for (const name of await readdir(new URL('./public/', import.meta.url))) {
   if (!publicAssetPattern.test(name)) continue;
   const contents = await readFile(new URL('./public/' + name, import.meta.url));
   publicAssets.set(name, {
     contents,
-    etag: `"${createHash('sha256').update(contents).digest('base64url')}"`,
+    etag: `"${createHash('sha256')
+      .update(contents)
+      .update(name === 'index.html' && googleMapsConfig ? 'google-maps-enabled' : '')
+      .digest('base64url')}"`,
   });
 }
 // Change the service worker whenever the shipped frontend changes.
@@ -207,6 +222,11 @@ const tables = [
   'tasks',
 ];
 const records = createRecordStore({ pool, memory });
+const siteAdvances = createSiteAdvances({ pool, memory });
+const gt06Port = process.env.GPS_GT06_PORT ? Number(process.env.GPS_GT06_PORT) : null;
+if (gt06Port !== null && (!Number.isInteger(gt06Port) || gt06Port < 1 || gt06Port > 65535))
+  throw Error('GPS_GT06_PORT must be a TCP port from 1 to 65535.');
+const vehicleMonitoring = createVehicleMonitoring({ pool, memory, gt06Port });
 const all = (table) => records.list(table);
 const workspaceSearch = createWorkspaceSearch({ pool, memory, labour });
 const approvalReminders = await createApprovalReminders({ pool, memory });
@@ -220,7 +240,10 @@ const attention = createAttention({
   quality,
   laboratoryTests,
   safety,
+  siteAdvances,
 });
+const planning = createPlanning(pool);
+const portfolio = createPortfolio({ pool, records, attention, costControl });
 async function insert(table, row) {
   if (live) {
     const keys = Object.keys(row);
@@ -511,7 +534,12 @@ const server = http.createServer(
                 ? 'no-cache'
                 : 'public, max-age=0, must-revalidate',
             'Content-Security-Policy':
-              "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'self'",
+              file === 'index.html' && googleMapsConfig
+                ? `default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; script-src 'self' https://maps.googleapis.com https://maps.gstatic.com; img-src 'self' data: https://tile.openstreetmap.org ${mapsDomains} https://*.googleusercontent.com; connect-src 'self' ${mapsDomains}; font-src 'self' https://fonts.gstatic.com; worker-src 'self' blob:; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'self'`
+                : "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'self'",
+            ...(file === 'index.html' && googleMapsConfig
+              ? { 'Referrer-Policy': 'strict-origin-when-cross-origin' }
+              : {}),
           };
           if (req.headers['if-none-match'] === asset.etag) {
             res.writeHead(304, headers);
@@ -543,29 +571,36 @@ const server = http.createServer(
           fail('JSON content type required', 415);
         if (req.headers['sec-fetch-site'] === 'cross-site' && req.method !== 'GET')
           fail('Cross-site request rejected', 403);
+        const trackerEndpoint = /^\/api\/vehicle-monitoring\/telemetry\/([a-f0-9-]{36})$/i.exec(
+          url.pathname,
+        );
         let body = {};
         if (['POST', 'PATCH', 'DELETE'].includes(req.method)) {
           let raw = '';
           for await (const chunk of req) {
             raw += chunk;
-            const limit =
-              url.pathname.startsWith('/api/timeline/') ||
-              url.pathname.startsWith('/api/project-documents') ||
-              url.pathname.startsWith('/api/tasks/') ||
-              url.pathname.startsWith('/api/quality') ||
-              url.pathname.startsWith('/api/laboratory-tests') ||
-              url.pathname.startsWith('/api/safety')
+            const limit = trackerEndpoint
+              ? 32768
+              : url.pathname.startsWith('/api/timeline/') ||
+                  url.pathname.startsWith('/api/project-documents') ||
+                  url.pathname === '/api/commerce/finance-documents' ||
+                  url.pathname.startsWith('/api/tasks/') ||
+                  url.pathname.startsWith('/api/quality') ||
+                  url.pathname.startsWith('/api/laboratory-tests') ||
+                  url.pathname.startsWith('/api/safety')
                 ? 14500000
-                : url.pathname.startsWith('/api/site-resources/equipment-fuel-requests') ||
-                    url.pathname.startsWith('/api/site-resources/equipment-maintenance-requests')
-                  ? 4500000
-                  : url.pathname.startsWith('/api/daily_reports')
-                    ? 29000000
-                    : url.pathname === '/api/export'
-                      ? 8000000
-                      : url.pathname.startsWith('/api/project-controls/import-preview')
-                        ? 7000000
-                        : 800000;
+                : /^\/api\/site-advances\/[^/]+\/claims$/.test(url.pathname)
+                  ? 7100000
+                  : url.pathname.startsWith('/api/site-resources/equipment-fuel-requests') ||
+                      url.pathname.startsWith('/api/site-resources/equipment-maintenance-requests')
+                    ? 4500000
+                    : url.pathname.startsWith('/api/daily_reports')
+                      ? 29000000
+                      : url.pathname === '/api/export'
+                        ? 8000000
+                        : url.pathname.startsWith('/api/project-controls/import-preview')
+                          ? 7000000
+                          : 800000;
             if (raw.length > limit) fail('Request too large', 413);
           }
           try {
@@ -576,6 +611,16 @@ const server = http.createServer(
           if (!body || typeof body !== 'object' || Array.isArray(body))
             fail('JSON object required');
         }
+        if (trackerEndpoint && req.method === 'POST')
+          return reply(
+            200,
+            await vehicleMonitoring.ingest(
+              trackerEndpoint[1],
+              req.headers.authorization,
+              body,
+              url.searchParams.get('format') || 'nirman',
+            ),
+          );
         const { user, session: authSession } = await security.resolve(req);
         if (url.pathname === '/api/login' && req.method === 'POST')
           return reply(200, await security.login(body, req, res));
@@ -719,6 +764,115 @@ const server = http.createServer(
         }
         const scope = await scoped(user);
         const allowed = (id) => !scope || scope.has(id);
+        const equipmentScope = equipmentAccessScope(user, scope);
+        const equipmentAllowed =
+          equipmentScope === scope ? allowed : (id) => equipmentScope.has(id);
+        if (url.pathname === '/api/vehicle-monitoring' && req.method === 'GET') {
+          const setup = url.searchParams.get('setup') === '1';
+          const fleet = await vehicleMonitoring.list(user, equipmentScope, setup);
+          return reply(
+            200,
+            setup && googleMapsConfig ? { ...fleet, google_maps: googleMapsConfig } : fleet,
+          );
+        }
+        if (url.pathname === '/api/vehicle-monitoring/devices' && req.method === 'POST')
+          return reply(
+            201,
+            await vehicleMonitoring.configure({ user, scope: equipmentScope, body }),
+          );
+        const vehicleTracker = /^\/api\/vehicle-monitoring\/devices\/([a-f0-9-]{36})$/i.exec(
+          url.pathname,
+        );
+        const vehicleWorkZone = /^\/api\/vehicle-monitoring\/work-zones\/([a-f0-9-]{36})$/i.exec(
+          url.pathname,
+        );
+        if (vehicleWorkZone && req.method === 'PATCH')
+          return reply(
+            200,
+            await vehicleMonitoring.configureWorkZone(user, scope, vehicleWorkZone[1], body),
+          );
+        if (vehicleTracker && req.method === 'PATCH')
+          return reply(
+            200,
+            await vehicleMonitoring.configure({
+              user,
+              scope: equipmentScope,
+              id: vehicleTracker[1],
+              body,
+            }),
+          );
+        if (vehicleTracker && req.method === 'GET')
+          return reply(
+            200,
+            await vehicleMonitoring.vehicleHistory(
+              user,
+              equipmentScope,
+              vehicleTracker[1],
+              url.searchParams,
+              siteResources.vehicleFuel,
+            ),
+          );
+        const accountingScope = hasCompanyAccountingScope(user) ? null : scope;
+        const accountingAllowed = (id) => !accountingScope || accountingScope.has(id);
+        if (
+          url.pathname === '/api/site-advances' ||
+          url.pathname.startsWith('/api/site-advances/')
+        ) {
+          const result = await siteAdvances.handle({
+            path: url.pathname,
+            method: req.method,
+            body,
+            user,
+            scope: accountingScope,
+          });
+          if (result.file) {
+            const preview = url.searchParams.get('preview') === '1';
+            res.writeHead(200, {
+              'Content-Type': result.file.type,
+              'Content-Length': result.file.bytes.length,
+              'Content-Disposition':
+                (preview ? 'inline' : 'attachment') +
+                "; filename*=UTF-8''" +
+                encodeURIComponent(result.file.name),
+              'Cache-Control': 'private, no-store',
+              'Content-Security-Policy': preview
+                ? "default-src 'none'; frame-ancestors 'self'; form-action 'none'; base-uri 'none'"
+                : "sandbox; default-src 'none'",
+              ...(preview ? { 'X-Frame-Options': 'SAMEORIGIN' } : {}),
+              'X-Content-Type-Options': 'nosniff',
+            });
+            return res.end(result.file.bytes);
+          }
+          return reply(req.method === 'POST' ? 201 : 200, result);
+        }
+        if (
+          /^\/api\/portfolio\/(planning|region|template-preview|template-apply|cancel-booking|booking-preview|book)$/.test(
+            url.pathname,
+          )
+        )
+          return reply(
+            200,
+            await planning({
+              action: url.pathname.split('/')[3],
+              method: req.method,
+              user,
+              scope,
+              body,
+              query: url.searchParams,
+            }),
+          );
+        if (/^\/api\/portfolio(?:\/(reviews|followups))?$/.test(url.pathname))
+          return reply(
+            200,
+            await portfolio({
+              method: req.method,
+              action: url.pathname.split('/')[3],
+              user,
+              scope,
+              body,
+              asOf: url.searchParams.get('as_of'),
+            }),
+          );
         if (url.pathname === '/api/ai/settings') {
           if (req.method === 'GET') return reply(200, aiAssistant.publicSettings());
           if (req.method === 'PATCH') return reply(200, await aiAssistant.save(body, user));
@@ -804,7 +958,7 @@ const server = http.createServer(
               method: req.method,
               body,
               user,
-              allowed,
+              allowed: url.pathname.startsWith('/api/expenses') ? accountingAllowed : allowed,
             }),
           );
         if (
@@ -818,7 +972,7 @@ const server = http.createServer(
               method: req.method,
               body,
               user,
-              allowed,
+              allowed: equipmentAllowed,
             }),
           );
         if (/^\/api\/projects\/[^/]+\/cost-control$/.test(url.pathname))
@@ -829,7 +983,7 @@ const server = http.createServer(
               project_id: url.pathname.split('/')[3],
               body,
               user,
-              allowed,
+              allowed: accountingAllowed,
             }),
           );
         if (url.pathname === '/api/cash-forecast')
@@ -840,7 +994,7 @@ const server = http.createServer(
               project_id: url.searchParams.get('project_id') || '',
               body,
               user,
-              allowed,
+              allowed: accountingAllowed,
             }),
           );
         if (/^\/api\/site-report-builder\/[^/]+\/file$/.test(url.pathname)) {
@@ -887,7 +1041,7 @@ const server = http.createServer(
               project_id: url.pathname.split('/')[3],
               body,
               user,
-              allowed,
+              allowed: accountingAllowed,
             }),
           );
         if (url.pathname.startsWith('/api/safety-files/') && req.method === 'GET') {
@@ -1062,14 +1216,26 @@ const server = http.createServer(
               allowed,
             }),
           );
-        if (
-          req.method === 'GET' &&
-          /^\/api\/procurement\/purchase-orders\/[^/]+\/document$/.test(url.pathname)
-        ) {
+        const poDocument = /^\/api\/procurement\/purchase-orders\/([^/]+)\/document$/.exec(
+          url.pathname,
+        );
+        if (poDocument && ['GET', 'POST'].includes(req.method)) {
           if (!can(user, 'view:resource_costs')) fail('Purchase order cost access required', 403);
+          const sending = req.method === 'POST';
+          const checkingMail = !sending && url.searchParams.get('email') === '1';
+          if ((sending || checkingMail) && !can(user, 'issue:purchase_orders'))
+            fail('Purchase order issue access required', 403);
           const resources = await procurement.data(user, allowed),
-            order = resources.purchase_orders.find((o) => o.id === url.pathname.split('/')[4]);
+            order = resources.purchase_orders.find((o) => o.id === poDocument[1]);
           if (!order) fail('Purchase order not found', 404);
+          if (checkingMail) return reply(200, { mode: await emailSettings.documentMode() });
+          const recipient = typeof body?.to === 'string' ? body.to.trim() : '';
+          const message = typeof body?.message === 'string' ? body.message.trim() : '';
+          if (sending) {
+            if (!validEmailRecipient(recipient)) fail('Enter one valid recipient email address.');
+            if (!message || message.length > 4000)
+              fail('Enter an email message of up to 4000 characters.');
+          }
           const request = resources.requests.find((r) => r.id === order.request_id),
             project = (await all('projects')).find((p) => p.id === order.project_id),
             file = await purchaseOrderDocument({
@@ -1077,8 +1243,18 @@ const server = http.createServer(
               request,
               project,
               branding,
-              format: url.searchParams.get('format') || 'pdf',
+              format: sending ? 'pdf' : url.searchParams.get('format') || 'pdf',
             });
+          if (sending)
+            return reply(
+              200,
+              await emailSettings.sendDocument({
+                to: recipient,
+                subject: ('Purchase order ' + order.po_no).replace(/[\r\n]/g, ' '),
+                text: message,
+                file,
+              }),
+            );
           res.writeHead(200, {
             'Content-Type': file.type,
             'Content-Length': file.buffer.length,
@@ -1181,16 +1357,35 @@ const server = http.createServer(
             req.method === 'POST' ? 201 : 200,
             await labour.handle({ path: url.pathname, method: req.method, body, user, allowed }),
           );
+        if (
+          req.method === 'GET' &&
+          /^\/api\/commerce\/(finance-files|bank-statement-files)\/[^/]+$/.test(url.pathname)
+        ) {
+          const [, , , category, id] = url.pathname.split('/');
+          const { meta, bytes } =
+            category === 'finance-files'
+              ? await commerce.treasuryFile(id, user, accountingAllowed)
+              : await commerce.bankStatementFile(id, user);
+          res.writeHead(200, {
+            'Content-Type': meta.type,
+            'Content-Length': bytes.length,
+            'Cache-Control': 'private, no-store',
+            'X-Content-Type-Options': 'nosniff',
+            'Content-Security-Policy': "sandbox; default-src 'none'",
+            'Content-Disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(meta.name),
+          });
+          return res.end(bytes);
+        }
         if (url.pathname === '/api/commerce' || url.pathname.startsWith('/api/commerce/')) {
           const result = await commerce.handle({
             path: url.pathname,
             method: req.method,
             body,
             user,
-            allowed,
+            allowed: accountingAllowed,
           });
           if (req.method === 'GET' && url.pathname === '/api/commerce') {
-            const resources = await siteResources.data(user, allowed);
+            const resources = await siteResources.data(user, accountingAllowed);
             result.maintenance_expenses = (resources.equipment_maintenance_requests || [])
               .filter((r) => r.status === 'Completed')
               .map((r) => ({
@@ -1199,7 +1394,7 @@ const server = http.createServer(
                   resources.equipment.find((e) => e.id === r.equipment_id)?.name || 'Equipment',
               }));
             result.fuel_expenses = (resources.equipment_fuel_requests || [])
-              .filter((r) => r.status === 'Fulfilled')
+              .filter((r) => r.status === 'Fulfilled' && !r.stock_movement_id)
               .map((r) => ({
                 ...r,
                 equipment_name:
@@ -1217,6 +1412,7 @@ const server = http.createServer(
               q: url.searchParams.get('q') || '',
               type: url.searchParams.get('type') || 'all',
               projectId: url.searchParams.get('project_id') || '',
+              includeFilters: url.searchParams.get('include_filters') === '1',
               limit: url.searchParams.get('limit') || 30,
             }),
           );
@@ -1241,9 +1437,10 @@ const server = http.createServer(
             fail('Use the site resources register', 400);
           if (!canReadRegister(user, table)) fail('Register access denied', 403);
           const result = await records.page(table, {
-            scope,
-            includeUnassigned: user.role === 'director' || user.role === 'hr',
+            scope: table === 'expenses' ? accountingScope : scope,
+            includeUnassigned: table !== 'expenses' && ['director', 'hr'].includes(user.role),
             projectId: url.searchParams.get('project_id'),
+            recordId: url.searchParams.get('record_id'),
             from: url.searchParams.get('from'),
             to: url.searchParams.get('to'),
             limit: url.searchParams.get('limit'),
@@ -1259,6 +1456,13 @@ const server = http.createServer(
             await overviewData({
               records,
               scope,
+              accountingScope:
+                url.searchParams.get('context') === 'accounts' &&
+                ['view:commerce', 'view:expenses', 'view:project_costs'].some((permission) =>
+                  can(user, permission),
+                )
+                  ? accountingScope
+                  : scope,
               user,
               include: url.searchParams.get('include'),
               siteResources,
@@ -1267,7 +1471,11 @@ const server = http.createServer(
             }),
           );
         if (url.pathname === '/api/access-catalog' && req.method === 'GET')
-          return reply(200, { role_defaults: roleDefaults, permission_labels: permissionLabels });
+          return reply(200, {
+            role_defaults: roleDefaults,
+            permission_labels: permissionLabels,
+            head_office_accountant_defaults: headOfficeAccountantDefaults,
+          });
         if (url.pathname === '/api/users' || url.pathname.startsWith('/api/users/')) {
           if (user.role !== 'director') fail('Only directors can manage user access', 403);
           const users = await all('users'),
@@ -1367,6 +1575,16 @@ const server = http.createServer(
   ),
 );
 const listenHost = process.env.HOST || '127.0.0.1';
+const gt06Listener =
+  gt06Port === null
+    ? null
+    : await startGt06Listener({
+        host: process.env.GPS_GT06_HOST || '127.0.0.1',
+        port: gt06Port,
+        record: (...data) => writeGate.runWrite(() => vehicleMonitoring.recordGt06(...data)),
+        onError: logError,
+      });
+if (gt06Listener) console.info('Nirman GT06 receiver listening on TCP port ' + gt06Port);
 server.listen(Number(process.env.PORT) || 3000, listenHost, () =>
   console.log(
     `Nirman running on ${listenHost}:${process.env.PORT || 3000} (${live ? 'PostgreSQL' : 'demo; accounts saved locally'})`,
@@ -1376,6 +1594,8 @@ server.listen(Number(process.env.PORT) || 3000, listenHost, () =>
 server.on('error', (error) => {
   logError(error);
   process.exitCode = 1;
+  gt06Listener?.close().catch((error) => logError(error));
+  pool?.end().catch((error) => logError(error));
 });
 server.headersTimeout = 35000;
 server.requestTimeout = 120000;
@@ -1384,8 +1604,10 @@ function shutdown() {
   shuttingDown = true;
   const deadline = setTimeout(() => process.exit(1), 25000);
   deadline.unref();
+  const gpsClosing = gt06Listener?.close().catch((error) => logError(error));
   server.close(async () => {
     try {
+      await gpsClosing;
       await pool?.end();
       clearTimeout(deadline);
       process.exit(0);

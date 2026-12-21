@@ -11,12 +11,13 @@ export function openWorkspaceSearch({ api, projects, modal, close, onOpen, toast
   if (document.querySelector('#modal-root .modal'))
     return toast('Close the current form before opening search.');
   modal(
-    `<form id="global-search-form"><div class="modal-header"><div><h2>Search workspace</h2><p>Find records across your permitted projects.</p></div><button type="button" data-close aria-label="Close workspace search">×</button></div><div class="workspace-search-body"><label class="field">Search records<input id="global-search-query" type="search" maxlength="100" autocomplete="off" placeholder="Project, worker, bill, machine, document or task…" aria-describedby="global-search-status"></label><div class="workspace-search-filters"><label class="field">Category<select id="global-search-type"><option value="all">All categories</option></select></label><label class="field">Project<select id="global-search-project"><option value="">All assigned projects</option>${projects.map((project) => `<option value="${esc(project.id)}">${esc(project.name)}</option>`).join('')}</select></label></div><p id="global-search-status" role="status" class="accounts-note">Type at least 2 characters to search.</p><ul id="global-search-results" aria-label="Search results"></ul></div></form>`,
+    `<form id="global-search-form"><div class="modal-header"><div><h2>Search workspace</h2><p>Find records across your permitted projects.</p></div><button type="button" data-close aria-label="Close workspace search">×</button></div><div class="workspace-search-body"><label class="field">Search records<input id="global-search-query" type="search" maxlength="100" autocomplete="off" placeholder="Project, worker, bill reference, payee or task…" aria-describedby="global-search-status"></label><div class="workspace-search-filters"><label class="field">Category<select id="global-search-type"><option value="all">All categories</option></select></label><label class="field">Project<select id="global-search-project"><option value="">All assigned projects</option>${projects.map((project) => `<option value="${esc(project.id)}">${esc(project.name)}</option>`).join('')}</select></label></div><p id="global-search-status" role="status" class="accounts-note">Type at least 2 characters to search.</p><ul id="global-search-results" aria-label="Search results"></ul></div></form>`,
   );
   const form = document.querySelector('#global-search-form'),
     input = form.querySelector('#global-search-query'),
     status = form.querySelector('#global-search-status'),
-    list = form.querySelector('#global-search-results');
+    list = form.querySelector('#global-search-results'),
+    projectPicker = form.querySelector('#global-search-project');
   let generation = 0,
     timer,
     initialized = false;
@@ -37,7 +38,8 @@ export function openWorkspaceSearch({ api, projects, modal, close, onOpen, toast
           new URLSearchParams({
             q: query,
             type: form.querySelector('#global-search-type').value,
-            project_id: form.querySelector('#global-search-project').value,
+            project_id: projectPicker.value,
+            ...(!initialized ? { include_filters: '1' } : {}),
           }),
       );
       if (!form.isConnected || request !== generation) return;
@@ -47,6 +49,16 @@ export function openWorkspaceSearch({ api, projects, modal, close, onOpen, toast
           result.types
             .map((type) => `<option value="${esc(type.id)}">${esc(type.label)}</option>`)
             .join('');
+        if (result.projects) {
+          const selected = projectPicker.value;
+          projectPicker.innerHTML =
+            '<option value="">All permitted projects</option>' +
+            result.projects
+              .map((project) => `<option value="${esc(project.id)}">${esc(project.name)}</option>`)
+              .join('');
+          if (result.projects.some((project) => project.id === selected))
+            projectPicker.value = selected;
+        }
         initialized = true;
       }
       list.innerHTML = result.results

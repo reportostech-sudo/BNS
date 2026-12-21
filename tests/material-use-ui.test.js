@@ -27,7 +27,13 @@ test('site use UI separates quantities, legacy openings and safe role controls',
           held: 100,
         },
       ],
-      events: [],
+      events: ['Consumed', 'Waste', 'Returned'].map((type) => ({
+        id: type,
+        issue_id: 'i',
+        type,
+        status: 'Pending',
+        can_review: true,
+      })),
       history: [],
       packages: [],
     }),
@@ -36,6 +42,10 @@ test('site use UI separates quantities, legacy openings and safe role controls',
   assert.match(root.innerHTML, /&lt;cement&gt;/);
   assert.match(root.innerHTML, /without deducting store stock a second time/);
   assert.doesNotMatch(root.innerHTML, /data-use-issue=|data-use-baseline=/);
+  for (const type of ['Consumed', 'Waste', 'Returned']) {
+    assert(root.innerHTML.includes(`data-use-action="approve:${type}"`));
+    assert(root.innerHTML.includes(`data-use-action="reject:${type}"`));
+  }
 });
 test('site use UI does not retain inaccessible project data', async () => {
   const root = { isConnected: true, innerHTML: '' };

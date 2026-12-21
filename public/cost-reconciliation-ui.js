@@ -1,14 +1,11 @@
+import { formatNpr } from './ui-utils.js';
 import { loadCostControl } from './cost-control-ui.js?v=commercialposition1';
 const esc = (v) =>
   String(v ?? '').replace(
     /[&<>"']/g,
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
   );
-const money = (v) =>
-    'NPR ' +
-    new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(
-      Number(v || 0),
-    ),
+const money = formatNpr,
   day = (v) => String(v || '').slice(0, 10);
 export async function loadCostReconciliation(context) {
   const { id, root, api, modal, close, toast, enhanceDataTables, csrf, company } = context;

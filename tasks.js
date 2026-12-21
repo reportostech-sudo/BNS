@@ -1,3 +1,4 @@
+import { fieldReceipt } from './field-receipt.js';
 import { saveTaskFiles, removeTaskFiles, readTaskFile } from './task-files.js';
 import { randomUUID } from 'node:crypto';
 import { can } from './access.js';
@@ -247,8 +248,11 @@ export function createTasks({ pool, memory, reportService }) {
             version: 1,
           };
         return transaction(null, async (db) => {
+          const receipt = await fieldReceipt(db, user, path, body);
+          if (receipt?.prior) return receipt.prior;
           await insert(db, memory, 'tasks', task);
           await event(db, memory, user, task, 'Created');
+          await receipt?.save({ id: task.id });
           return task;
         });
       }
@@ -304,8 +308,10 @@ export function createTasks({ pool, memory, reportService }) {
           fail('Enter a message or attach a file');
         const created = [];
         try {
-          const attachments = await saveTaskFiles(body.attachments, created);
           return await transaction(id, async (db) => {
+            const receipt = await fieldReceipt(db, user, path, body);
+            if (receipt?.prior) return receipt.prior;
+            const attachments = await saveTaskFiles(body.attachments, created);
             const row = {
               id: randomUUID(),
               task_id: id,
@@ -322,6 +328,7 @@ export function createTasks({ pool, memory, reportService }) {
                 'INSERT INTO audit_log(user_id,action,entity,entity_id) VALUES($1,$2,$3,$4)',
                 [user.id, 'task:message', 'tasks', id],
               );
+            await receipt?.save({ id: row.id });
             return row;
           });
         } catch (error) {

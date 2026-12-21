@@ -2,6 +2,7 @@ import { waitForServer } from './server-ready.js';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import ExcelJS from 'exceljs';
 
 let child, admin, accountant, manager, supervisor, storekeeper, project, material, request, order;
 const base = 'http://127.0.0.1:13102/api/';
@@ -187,7 +188,7 @@ test('receiving a new ordered item creates site stock atomically with accepted q
   assert.equal((await req('procurement/goods-receipts', 'POST', body, storekeeper)).status, 409);
 });
 
-test('administrator requests still require independent verification and approval', async () => {
+test('a director can take their own material request from submission through stock issue', async () => {
   const created = await req('procurement/requests', 'POST', {
     project_id: project.id,
     request_no: 'MR-ADMIN-001',
@@ -199,15 +200,77 @@ test('administrator requests still require independent verification and approval
     purpose: 'Road base',
   });
   assert.equal(created.status, 201);
-  const result = await req('procurement/requests/' + created.data.id, 'PATCH', {
-    status: 'Approved',
-    review_note: 'Administrator approval',
+  const pendingReminders = await req('reminders');
+  assert(pendingReminders.data.items.some((item) => item.id === created.data.id));
+  const requestPath = 'procurement/requests/' + created.data.id;
+  const earlyApproval = await req(requestPath, 'PATCH', { action: 'approve', quantity: 10 });
+  assert.equal(earlyApproval.status, 409);
+  const verified = await req(requestPath, 'PATCH', { action: 'verify', quantity: 10 });
+  assert.equal(verified.status, 200, JSON.stringify(verified.data));
+  assert.equal(verified.data.verified_by, created.data.submitted_by);
+  const approved = await req(requestPath, 'PATCH', { action: 'approve', quantity: 10 });
+  assert.equal(approved.status, 200, JSON.stringify(approved.data));
+  assert.equal(approved.data.reviewed_by, created.data.submitted_by);
+
+  const rfq = await req('procurement/rfqs', 'POST', {
+    request_id: created.data.id,
+    issue_date: '2026-10-27',
+    quotation_due_date: '2026-10-28',
+    minimum_quotes: 1,
   });
-  assert.equal(result.status, 403);
-  const independent = await approveDemand(created.data.id);
-  assert.equal(independent.status, 200);
-  assert.notEqual(independent.data.reviewed_by, created.data.submitted_by);
-  assert.equal(independent.data.reviewed_by_name, 'accountant');
+  assert.equal(rfq.status, 201, JSON.stringify(rfq.data));
+  const quote = await req('procurement/quotations', 'POST', {
+    rfq_id: rfq.data.id,
+    supplier_name: 'Aggregate supplier',
+    quotation_reference: 'DIRECTOR-Q-001',
+    quotation_date: '2026-10-27',
+    quantity: 10,
+    unit_rate: 100,
+    delivery_days: 1,
+    technically_compliant: true,
+  });
+  assert.equal(quote.status, 201, JSON.stringify(quote.data));
+  const rfqPath = 'procurement/rfqs/' + rfq.data.id;
+  const recommended = await req(rfqPath, 'PATCH', {
+    action: 'recommend',
+    quotation_id: quote.data.id,
+  });
+  assert.equal(recommended.status, 200, JSON.stringify(recommended.data));
+  const sourcingReminders = await req('reminders');
+  assert(sourcingReminders.data.items.some((item) => item.id === rfq.data.id));
+  const awarded = await req(rfqPath, 'PATCH', { action: 'approve' });
+  assert.equal(awarded.status, 200, JSON.stringify(awarded.data));
+  assert.equal(awarded.data.reviewed_by, recommended.data.recommended_by);
+
+  const order = await req('procurement/purchase-orders', 'POST', {
+    request_id: created.data.id,
+    sourcing_quotation_id: quote.data.id,
+    po_date: '2026-10-27',
+    delivery_date: '2026-10-28',
+  });
+  assert.equal(order.status, 201, JSON.stringify(order.data));
+  const received = await req('procurement/goods-receipts', 'POST', {
+    purchase_order_id: order.data.id,
+    material_id: 'new',
+    grn_no: 'DIRECTOR-GRN-001',
+    receipt_date: '2026-10-28',
+    store_location: 'Aggregate yard',
+    received_quantity: 10,
+    accepted_quantity: 10,
+  });
+  assert.equal(received.status, 201, JSON.stringify(received.data));
+  assert.equal(received.data.received_by, created.data.submitted_by);
+
+  const issued = await req('procurement/stock-issues', 'POST', {
+    request_id: created.data.id,
+    material_id: received.data.material_id,
+    transaction_date: '2026-10-28',
+    quantity: 10,
+    reference: 'DIRECTOR-ISSUE-001',
+    recipient: 'Road works team',
+  });
+  assert.equal(issued.status, 201, JSON.stringify(issued.data));
+  assert.equal(issued.data.created_by, created.data.submitted_by);
 });
 
 test('site material demand issues approved stock with traceable work references', async () => {
@@ -503,11 +566,19 @@ test('purchase order documents download actual PDF and Excel and enforce cost ac
   );
   const excel = await fetch(path + '?format=xlsx', { headers: { Cookie: accountant } });
   assert.equal(excel.status, 200);
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.load(await excel.arrayBuffer());
+  const sheet = book.getWorksheet('Purchase order');
+  assert.equal(sheet.getCell('A3').value, 'PURCHASE ORDER');
+  assert.equal(sheet.getCell('A8').value, 'VENDOR');
+  assert.equal(sheet.getCell('D8').value, 'SHIP TO');
+  assert.equal(sheet.getCell('C13').value, Number(order.quantity));
+  assert.equal(sheet.getCell('E13').value, Number(order.unit_rate));
   assert.equal(
-    Buffer.from(await excel.arrayBuffer())
-      .subarray(0, 2)
-      .toString(),
-    'PK',
+    sheet.getCell('F19').value,
+    Math.round(
+      Number(order.quantity) * Number(order.unit_rate) * (1 + Number(order.tax_rate) / 100) * 100,
+    ) / 100,
   );
   const preview = await fetch(path + '?format=pdf&preview=1', { headers: { Cookie: accountant } });
   assert.equal(preview.status, 200);
@@ -520,6 +591,26 @@ test('purchase order documents download actual PDF and Excel and enforce cost ac
   assert.equal(
     (await fetch(path + '?format=exe', { headers: { Cookie: accountant } })).status,
     400,
+  );
+});
+
+test('purchase order email requires issue and cost access and a single recipient', async () => {
+  const path = 'procurement/purchase-orders/' + order.id + '/document';
+  const body = { to: 'customer@example.test', message: 'Please find the PO attached.' };
+  assert.equal((await req(path, 'POST', body, storekeeper)).status, 403);
+  assert.equal(
+    (await req(path, 'POST', { ...body, to: 'first@example.test,second@example.test' })).status,
+    400,
+  );
+  assert.equal(
+    (
+      await req(
+        'procurement/purchase-orders/00000000-0000-4000-8000-000000000000/document',
+        'POST',
+        body,
+      )
+    ).status,
+    404,
   );
 });
 

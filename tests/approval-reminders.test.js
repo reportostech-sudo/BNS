@@ -213,3 +213,46 @@ test('pending physical count notification opens the material count register for 
   const author = await attention({ id: 'storekeeper', role: 'project_manager' }, new Set(['p']));
   assert(!author.some((row) => row.id === 'count'));
 });
+
+test('site material alerts identify each pending record an independent reviewer can act on', async () => {
+  const pending = ['Consumed', 'Waste', 'Returned'].map((type) => ({
+    id: type,
+    type,
+    project_id: 'p',
+    status: 'Pending',
+    reference: 'USE-' + type,
+    note: 'Site record',
+    created_by: 'author',
+  }));
+  const attention = createAttention({
+    memory: {
+      material_use_events: [
+        ...pending,
+        { ...pending[0], id: 'own', created_by: 'reviewer' },
+        { ...pending[1], id: 'approved', status: 'Approved' },
+        { ...pending[2], id: 'external', project_id: 'other' },
+      ],
+    },
+    records: { list: async () => [{ id: 'p', name: 'Site' }] },
+  });
+  const scope = new Set(['p']);
+  const items = await attention({ id: 'reviewer', role: 'project_manager' }, scope);
+  assert.deepEqual(
+    items.map((item) => item.title),
+    [
+      'Material consumption awaiting review',
+      'Material waste awaiting review',
+      'Material return awaiting review',
+    ],
+  );
+  assert(
+    items.every(
+      (item) =>
+        item.kind === 'material-use' &&
+        item.review_required &&
+        item.target === 'Materials' &&
+        item.detail.includes('USE-' + item.id),
+    ),
+  );
+  assert.deepEqual(await attention({ id: 'storekeeper', role: 'storekeeper' }, scope), []);
+});

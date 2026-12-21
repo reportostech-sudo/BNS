@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import ExcelJS from 'exceljs';
 import { createSiteReportBuilder } from '../site-report-builder.js';
 
 const project = {
@@ -107,7 +108,7 @@ const setup = () => {
             material_id: 'cement',
             transaction_date: '2026-11-03',
             type: 'Issue',
-            quantity: 30,
+            quantity: '30.250000',
             reference: 'ISS-1',
           },
         ],
@@ -275,6 +276,10 @@ test('approved snapshot exports branded PDF and Excel and permits a new dated ve
   const excel = await service.document(first.id, 'xlsx', creator, () => true);
   assert.equal(pdf.buffer.subarray(0, 5).toString(), '%PDF-');
   assert.equal(excel.buffer.subarray(0, 2).toString(), 'PK');
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(excel.buffer);
+  assert.equal(workbook.getWorksheet('Materials').getCell('C2').value, 30.25);
+  assert.equal(workbook.getWorksheet('Equipment').getCell('D2').value, 20);
   assert.match(pdf.filename, /BR-01-site-report-2026-11-03-v1\.pdf/);
   await service.handle({
     method: 'PATCH',

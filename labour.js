@@ -1,3 +1,4 @@
+import { fieldReceipt } from './field-receipt.js';
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
 import { can } from './access.js';
@@ -437,6 +438,12 @@ export async function createLabour({ pool, memory }) {
           const workers = await rows('workers', db),
             attendance = await rows('attendance', db),
             created = [];
+          if (
+            entries.some((e) => !workers.some((w) => w.id === e.worker_id && allowed(w.project_id)))
+          )
+            fail('Worker access denied', 403);
+          const receipt = await fieldReceipt(db, user, path, body);
+          if (receipt?.prior) return receipt.prior;
           for (const entry of entries) {
             const worker = workers.find((w) => w.id === entry.worker_id);
             if (!worker || !allowed(worker.project_id)) fail('Worker access denied', 403);
@@ -465,7 +472,9 @@ export async function createLabour({ pool, memory }) {
             await audit(db, user, 'record_individual_attendance', worker, row.id);
             created.push(row.id);
           }
-          return { ok: true, count: created.length, ids: created };
+          const result = { ok: true, count: created.length, ids: created };
+          await receipt?.save(result);
+          return result;
         });
       }
       const kind = path.split('/')[3],
@@ -614,6 +623,9 @@ export async function createLabour({ pool, memory }) {
       return transaction(worker.id, async (db) => {
         const current = (await rows('workers', db)).find((w) => w.id === worker.id);
         if (kind === 'attendance') {
+          if (!current || !allowed(current.project_id)) fail('Worker access denied', 403);
+          const receipt = await fieldReceipt(db, user, path, body);
+          if (receipt?.prior) return receipt.prior;
           if (!current.active) fail('This worker is inactive');
           const work_date = day(body.work_date);
           if (
@@ -638,6 +650,7 @@ export async function createLabour({ pool, memory }) {
           };
           await insert(kind, row, db);
           await audit(db, user, 'record_individual_attendance', worker, row.id);
+          await receipt?.save({ id: row.id });
           return { id: row.id };
         }
         const value = cents(body.amount);

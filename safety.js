@@ -1,3 +1,4 @@
+import { fieldReceipt } from './field-receipt.js';
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
 import { can } from './access.js';
@@ -140,7 +141,7 @@ export async function createSafety({ pool, memory }) {
               fail('Safety item changed. Reopen before saving.', 409);
           } else if (method !== 'POST') fail('Safety item not found', 404);
           const now = new Date().toISOString();
-          let row, action;
+          let row, action, receipt;
           if (!existing) {
             if (!can(user, 'create:safety')) fail('Safety item submission access denied', 403);
             if (
@@ -148,6 +149,8 @@ export async function createSafety({ pool, memory }) {
               !(await rows('projects', db)).some((p) => p.id === body.project_id)
             )
               fail('Project access denied', 403);
+            receipt = await fieldReceipt(db, user, 'safety', body);
+            if (receipt?.prior) return receipt.prior;
             if (
               body.cost_code_id &&
               !(await rows('cost_codes', db)).some(
@@ -256,6 +259,7 @@ export async function createSafety({ pool, memory }) {
               'INSERT INTO audit_log(user_id,action,entity,entity_id) VALUES($1,$2,$3,$4)',
               [user.id, 'safety:' + action, 'safety_records', row.id],
             );
+          await receipt?.save({ id: row.id });
           return row;
         });
       } catch (error) {

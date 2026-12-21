@@ -20,6 +20,27 @@ test('issued quantity is conserved across consumption, waste reservations, retur
   events.find((e) => e.status === 'Pending').status = 'Rejected';
   assert.equal(issueBalance(issue, events).held, '25.000000');
 });
+test('pending consumption and returns reserve quantity until a decision', () => {
+  const issue = { id: 'i', quantity: 50 };
+  const consumed = { issue_id: 'i', type: 'Consumed', quantity: 40, status: 'Pending' };
+  const returned = { issue_id: 'i', type: 'Returned', quantity: 5, status: 'Pending' };
+  const waste = { issue_id: 'i', type: 'Waste', quantity: 3, status: 'Pending' };
+  const events = [consumed, returned, waste];
+  let balance = issueBalance(issue, events);
+  assert.equal(balance.held, '2.000000');
+  assert.equal(balance.consumed, '0.000000');
+  assert.equal(balance.pending_consumption, '40.000000');
+  assert.equal(balance.returned, '0.000000');
+  assert.equal(balance.pending_return, '5.000000');
+  consumed.status = 'Approved';
+  returned.status = 'Approved';
+  balance = issueBalance(issue, events);
+  assert.equal(balance.held, '2.000000');
+  assert.equal(balance.consumed, '40.000000');
+  assert.equal(balance.returned, '5.000000');
+  returned.status = 'Rejected';
+  assert.equal(issueBalance(issue, events).held, '7.000000');
+});
 test('store balance changes only with stock movements and supports exact six-decimal quantities', () => {
   assert.equal(materialUnits('0.000001'), 1);
   assert.throws(() => materialUnits('-1'));

@@ -65,7 +65,7 @@ test('attendance UI displays review controls, state and history without exposing
     html = labourView(ctx);
     assert.doesNotMatch(html, /data-attendance-review=/);
     assert.match(html, /Another verifier is required/);
-    assert.match(html, /How attendance verification works/);
+    assert.doesNotMatch(html, /How attendance verification works/);
   } finally {
     globalThis.document = saved;
   }

@@ -3,10 +3,11 @@ import { stageFinish, stageCalendars } from './public/stage-calendar.js';
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
 import { submissionReference } from './submission-reference.js';
-import { can } from './access.js';
+import { can, hasCompanyAccountingScope } from './access.js';
 const fail = (m, s = 400) => {
   throw Object.assign(Error(m), { status: s });
 };
+const publicExpense = ({ request_hash, ...row }) => row;
 const date = (v) => {
   if (
     typeof v !== 'string' ||
@@ -147,7 +148,7 @@ export async function createTimeline({ pool, memory, approvalWorkflows }) {
         projects: memory.projects,
         milestones,
         messages,
-        expenses: memory.expenses,
+        expenses: memory.expenses.filter((row) => row.funding_source !== 'site_advance'),
       }),
     );
     await rename(
@@ -167,6 +168,8 @@ export async function createTimeline({ pool, memory, approvalWorkflows }) {
       } catch (e) {
         await db.query('ROLLBACK');
         if (e.code === '22P02') fail('Invalid identifier');
+        if (e.code === '23505' && e.constraint === 'expenses_pkey')
+          fail('This submission reference is already in use.', 409);
         throw e;
       } finally {
         db.release();
@@ -186,7 +189,10 @@ export async function createTimeline({ pool, memory, approvalWorkflows }) {
       messages = snapshot.messages;
       memory.milestone_messages = messages;
       memory.project_milestones = milestones;
-      memory.expenses = snapshot.expenses;
+      memory.expenses = [
+        ...snapshot.expenses.filter((row) => row.funding_source !== 'site_advance'),
+        ...memory.expenses.filter((row) => row.funding_source === 'site_advance'),
+      ];
       throw e;
     } finally {
       release();
@@ -264,7 +270,9 @@ export async function createTimeline({ pool, memory, approvalWorkflows }) {
     },
     expenses: async (user, allowed) => {
       if (!can(user, 'view:expenses')) return [];
-      const visible = (await rows('expenses')).filter((r) => allowed(r.project_id));
+      const visible = (await rows('expenses'))
+        .filter((r) => allowed(r.project_id))
+        .map(publicExpense);
       return approvalWorkflows ? approvalWorkflows.decorate(visible, user) : visible;
     },
     async handle({ path, method, body, user, allowed }) {
@@ -343,10 +351,10 @@ export async function createTimeline({ pool, memory, approvalWorkflows }) {
         return can(user, 'view:expenses')
           ? approvalWorkflows
             ? await approvalWorkflows.decorate(
-                (await rows('expenses')).filter((r) => allowed(r.project_id)),
+                (await rows('expenses')).filter((r) => allowed(r.project_id)).map(publicExpense),
                 user,
               )
-            : (await rows('expenses')).filter((r) => allowed(r.project_id))
+            : (await rows('expenses')).filter((r) => allowed(r.project_id)).map(publicExpense)
           : [];
       if (method === 'GET' && !expense)
         return (await rows('project_milestones'))
@@ -357,27 +365,61 @@ export async function createTimeline({ pool, memory, approvalWorkflows }) {
         if (expense) {
           if (method === 'POST') {
             if (!can(user, 'create:expenses')) fail('Expense entry access denied', 403);
-            const project = (await rows('projects', db)).find((p) => p.id === body.project_id);
-            if (!project || !allowed(project.id)) fail('Project access denied', 403);
+            const projectId =
+              body.project_id === 'head-office' || body.project_id === null
+                ? null
+                : body.project_id;
+            if (projectId === null) {
+              if (!hasCompanyAccountingScope(user)) fail('Head Office access denied', 403);
+            } else if (
+              !allowed(projectId) ||
+              !(await rows('projects', db)).some((p) => p.id === projectId)
+            ) {
+              fail('Project access denied', 403);
+            }
             const milestone_id = body.milestone_id || null;
             if (
               milestone_id &&
               !(await rows('project_milestones', db)).some(
-                (m) => m.id === milestone_id && m.project_id === project.id,
+                (m) => m.id === milestone_id && projectId !== null && m.project_id === projectId,
               )
             )
               fail('Milestone must belong to the same project');
+            const request = body.funding_source === 'head_office';
+            if (body.funding_source != null && !request)
+              fail('Use the site advance bill form for expenses paid from an advance.');
+            const recipient = request ? txt(body.payment_recipient) : null;
+            if (recipient?.length > 160) fail('Enter a payee name up to 160 characters.');
+            const amount = num(body.amount, 0.01);
+            if (request && amount !== Number(amount.toFixed(2)))
+              fail('Enter an amount with up to two decimal places.');
+            const reference = request ? submissionReference(body) : null;
+            if (reference) {
+              const existing = (await rows('expenses', db)).find((row) => row.id === reference.id);
+              if (existing) {
+                if (existing.submitted_by !== user.id || existing.request_hash !== reference.hash)
+                  fail('This submission reference is already in use.', 409);
+                return publicExpense(existing);
+              }
+            }
             const row = {
-              id: randomUUID(),
-              project_id: project.id,
+              id: reference?.id || randomUUID(),
+              project_id: projectId,
               milestone_id,
               expense_date: date(body.expense_date),
               category: txt(body.category),
               description: txt(body.description),
-              amount: num(body.amount, 0.01),
+              amount,
               status: 'Pending',
               created_at: new Date().toISOString(),
               submitted_by: user.id,
+              ...(request
+                ? {
+                    funding_source: 'head_office',
+                    payment_recipient: recipient,
+                    request_hash: reference?.hash || null,
+                  }
+                : {}),
             };
             await save('expenses', row, false, db);
             if (approvalWorkflows)
@@ -396,10 +438,45 @@ export async function createTimeline({ pool, memory, approvalWorkflows }) {
                 'INSERT INTO audit_log(user_id,action,entity,entity_id) VALUES($1,$2,$3,$4)',
                 [user.id, 'create', 'expenses', row.id],
               );
-            return row;
+            return publicExpense(row);
           }
           const row = (await rows('expenses', db)).find((r) => r.id === id);
           if (!row || !allowed(row.project_id)) fail('Expense not found', 404);
+          if (row.funding_source === 'site_advance')
+            fail('Review this advance bill in Site Advances.', 403);
+          if (body.action === 'record_payment') {
+            if (!hasCompanyAccountingScope(user) || !can(user, 'create:payments'))
+              fail('Head Office payment permission required.', 403);
+            if (row.funding_source !== 'head_office' || row.status !== 'Approved')
+              fail('Approve the Head Office request before recording payment.', 409);
+            const paidOn = date(body.paid_on);
+            const reference = txt(body.payment_reference);
+            if (reference.length > 100) fail('Enter a payment reference up to 100 characters.');
+            const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kathmandu' }).format(
+              new Date(),
+            );
+            if (paidOn > today) fail('Enter a payment date on or before today.');
+            if (row.paid_on) {
+              if (row.paid_on === paidOn && row.payment_reference === reference)
+                return { ok: true, paid_on: row.paid_on };
+              fail('Payment is already recorded.', 409);
+            }
+            await save(
+              'expenses',
+              { ...row, paid_on: paidOn, payment_reference: reference, paid_by: user.id },
+              true,
+              db,
+            );
+            if (db)
+              await db.query(
+                'INSERT INTO audit_log(user_id,action,entity,entity_id) VALUES($1,$2,$3,$4)',
+                [user.id, 'record_head_office_expense_payment', 'expenses', row.id],
+              );
+            return { ok: true, paid_on: paidOn };
+          }
+          if (body.action) fail('Unsupported expense action.');
+          if (row.funding_source === 'head_office' && !hasCompanyAccountingScope(user))
+            fail('Head Office must review this payment request.', 403);
           if (!can(user, 'approve:expenses')) fail('Approval access denied', 403);
           if (row.status !== 'Pending') fail('Record already reviewed', 409);
           if (row.submitted_by === user.id)
@@ -459,7 +536,9 @@ export async function createTimeline({ pool, memory, approvalWorkflows }) {
         if (body.action === 'progress') {
           if (!existing) fail('Stage not found', 404);
           const progress = num(body.progress, 0, 100),
-            asOf = new Date(Date.now() + 20700000).toISOString().slice(0, 10);
+            asOf = new Intl.DateTimeFormat('en-CA', {
+              timeZone: project.review_settings?.time_zone || 'Asia/Kathmandu',
+            }).format(new Date());
           const row = {
             ...existing,
             progress,
@@ -504,8 +583,12 @@ export async function createTimeline({ pool, memory, approvalWorkflows }) {
             fail('Resolve this stage blocker before starting: ' + existing.blocker_reason, 409);
           const actual_start = body.actual_start
               ? date(body.actual_start)
-              : new Date(Date.now() + 20700000).toISOString().slice(0, 10),
-            asOf = new Date(Date.now() + 20700000).toISOString().slice(0, 10);
+              : new Intl.DateTimeFormat('en-CA', {
+                  timeZone: project.review_settings?.time_zone || 'Asia/Kathmandu',
+                }).format(new Date()),
+            asOf = new Intl.DateTimeFormat('en-CA', {
+              timeZone: project.review_settings?.time_zone || 'Asia/Kathmandu',
+            }).format(new Date());
           if (actual_start > asOf) fail('Actual start cannot be in the future');
           const others = await rows('project_milestones', db),
             waiting = (existing.dependencies || [])
@@ -554,6 +637,7 @@ export async function createTimeline({ pool, memory, approvalWorkflows }) {
                   start_date,
                   existing.target_working_days,
                   existing.work_calendar || 'all',
+                  project.review_settings?.holidays,
                 )
               : new Date(
                   Date.parse(start_date + 'T00:00:00Z') +
@@ -624,14 +708,23 @@ export async function createTimeline({ pool, memory, approvalWorkflows }) {
               ? null
               : Number(body.target_working_days)
             : (existing?.target_working_days ?? null),
-          work_calendar = body.work_calendar ?? existing?.work_calendar ?? 'all';
+          work_calendar =
+            body.work_calendar ??
+            existing?.work_calendar ??
+            project.review_settings?.calendar ??
+            'all';
         if (!Object.hasOwn(stageCalendars, work_calendar)) fail('Choose a valid working calendar');
         let end_date;
         try {
           end_date =
             target_working_days === null
               ? date(body.end_date)
-              : stageFinish(start_date, target_working_days, work_calendar);
+              : stageFinish(
+                  start_date,
+                  target_working_days,
+                  work_calendar,
+                  project.review_settings?.holidays,
+                );
         } catch (error) {
           fail(error.message);
         }

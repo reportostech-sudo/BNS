@@ -172,5 +172,37 @@ export function createEmailSettings({
     },
     verify: (user) => exercise(user, false),
     sendTest: (user) => exercise(user, true),
+    async documentMode() {
+      const settings = await current();
+      if (settings.EMAIL_ENABLED !== 'true') return 'disabled';
+      return settings.EMAIL_TRANSPORT === 'preview' ? 'preview' : 'smtp';
+    },
+    async sendDocument({ to, subject, text, file }) {
+      let service;
+      try {
+        service = await serviceFactory({
+          env: await current(),
+          previewRoot: join(root, 'email-preview'),
+        });
+        if (!service.enabled)
+          fail('Company email is disabled. Download the PDF and attach it in your email app.', 409);
+        await service.sendPdf({ to, subject, text }, file);
+        return {
+          preview: service.mode === 'preview',
+          message:
+            service.mode === 'preview'
+              ? 'Email saved as a development preview. To send it to the recipient, download the PDF and attach it in your email app.'
+              : 'The mail server accepted the purchase order email.',
+        };
+      } catch (error) {
+        if (error.status === 409) throw error;
+        fail(
+          'Email could not be sent. Check the company email settings or download the PDF to attach it manually.',
+          502,
+        );
+      } finally {
+        service?.close?.();
+      }
+    },
   };
 }

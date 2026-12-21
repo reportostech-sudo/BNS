@@ -210,6 +210,80 @@
   color: #315840;
   font-size: 17px;
 }
+.maintenance-record {
+  overflow: hidden;
+  border: 1px solid #dce6dd;
+  border-radius: 10px;
+  background: #fff;
+  color: #263e32;
+}
+.maintenance-record + .maintenance-record {
+  margin-top: 16px;
+}
+.maintenance-record-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 18px;
+  background: #eff5ef;
+}
+.maintenance-record-heading h4 {
+  margin: 0;
+  font-size: 16px;
+}
+.maintenance-record-section {
+  display: grid;
+  gap: 10px;
+  padding: 14px 18px;
+  border-top: 1px solid #e7ede7;
+}
+.maintenance-record-section h5,
+.maintenance-record-section p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.maintenance-record-section p {
+  white-space: pre-line;
+}
+.maintenance-record-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 125px), 1fr));
+  gap: 12px 16px;
+  margin: 0;
+}
+.maintenance-record-facts dt {
+  color: #526a5d;
+  font-size: 12px;
+}
+.maintenance-record-facts dd {
+  margin: 3px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.maintenance-record-costs {
+  padding: 12px 18px;
+  border-top: 1px solid #e7ede7;
+  background: #f8faf7;
+}
+.maintenance-record-section .btn {
+  justify-self: start;
+  white-space: normal;
+}
+.maintenance-invoice {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.maintenance-invoice img {
+  width: 36px;
+  height: 36px;
+  object-fit: contain;
+}
 .equipment-facts {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
@@ -629,9 +703,6 @@ img[alt='Fuel invoice'] {
   .equipment-detail-section h3 {
     font-size: 16px;
   }
-  .equipment-detail-body .data-table-tools {
-    display: none;
-  }
   .equipment-workspace .table-pagination {
     font-size: 12px;
     padding: 10px;
@@ -685,9 +756,6 @@ img[alt='Fuel invoice'] {
   }
   .equipment-tab-panel .table-wrap:after,
   .resource-grid .table-wrap:has(.equipment-mobile-cards):after {
-    display: none;
-  }
-  .resource-grid:has(.equipment-mobile-cards) .data-table-tools {
     display: none;
   }
   .resource-grid .table-wrap:has(.equipment-mobile-cards) {

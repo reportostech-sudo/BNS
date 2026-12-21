@@ -1,3 +1,4 @@
+import { formatNpr } from './ui-utils.js';
 import { loadPayroll } from './payroll-ui.js?v=payroll1';
 const e = (v) =>
   String(v ?? '').replace(
@@ -125,11 +126,7 @@ export function openWorkerDetail({ id, records, projects, can, modal, toast, edi
   };
   draw();
 }
-const money = (v) =>
-  'NPR ' +
-  new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(
-    Number(v || 0),
-  );
+const money = formatNpr;
 const today = () =>
     new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Asia/Kathmandu',
@@ -144,7 +141,18 @@ let tab = 'Workers',
   from = today().slice(0, 7) + '-01',
   to = today(),
   query = '',
-  ctx;
+  filterPanelOpen = false,
+  paySummaryOpen = false,
+  ctx,
+  notificationRecordId = '';
+export function selectLabourSection(section, project, id) {
+  tab = section;
+  projectId = project;
+  workerId = '';
+  query = '';
+  notificationRecordId = id;
+}
+const isPhone = () => Boolean(globalThis.matchMedia?.('(max-width: 750px)').matches);
 const badge = (s) => `<span class="badge ${e(s.replaceAll(' ', '-'))}">${e(s)}</span>`;
 const worker = (id) => ctx.records.workers.find((w) => w.id === id),
   project = (id) => ctx.projects.find((p) => p.id === id)?.name || 'Unknown project';
@@ -175,8 +183,8 @@ function totals(id) {
     payments = ps.filter((p) => inPeriod(p.payment_date)).reduce((s, p) => s + paid(p), 0);
   return { opening, wages, payments, closing: opening + wages - payments };
 }
-function table(headers, rs) {
-  return `<div class="card table-wrap labour-data-table" data-external-date-filter="true"><table><thead><tr>${headers.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rs.length ? rs.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('') : `<tr><td colspan="${headers.length}" class="empty">No records for these filters. Add workers, then record their attendance.</td></tr>`}</tbody></table></div>`;
+function table(headers, rs, kind = '') {
+  return `<div class="card table-wrap labour-data-table ${kind}" data-external-date-filter="true" data-table-controls-label="Table options"><table><thead><tr>${headers.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rs.length ? rs.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('') : `<tr><td colspan="${headers.length}" class="empty">No records for these filters. Add workers, then record their attendance.</td></tr>`}</tbody></table></div>`;
 }
 function buttons() {
   const options = [
@@ -192,36 +200,138 @@ function buttons() {
       : null,
   ].filter(Boolean);
   if (!options.length) return '';
-  return `<details class="record-action-menu"><summary class="btn">+ Add labour record</summary><div class="record-action-popover" role="menu">${options.map(([key, title, help]) => `<button type="button" data-labour-add="${key}" role="menuitem"><strong>${title}</strong><small>${help}</small></button>`).join('')}</div></details>`;
+  const muster = options.some(([key]) => key === 'muster');
+  return `<div class="labour-actions">
+    ${muster ? '<button type="button" class="btn labour-quick-muster" data-labour-add="muster">Daily muster</button>' : ''}
+    <details class="record-action-menu"><summary class="btn ${muster ? 'labour-more-actions' : ''}">+ Add record</summary>
+      <div class="record-action-popover">${options.map(([key, title, help]) => `<button type="button" data-labour-add="${key}" ${key === 'muster' ? 'class="labour-menu-muster"' : ''}><strong>${title}</strong><small>${help}</small></button>`).join('')}</div>
+    </details>
+  </div>`;
+}
+function labourNavigation() {
+  const primary = ['Workers', 'Attendance'];
+  const secondary = [
+    ...(ctx.records.can_view_pay
+      ? [
+          ['Payments', 'Payments'],
+          ['Worker ledger', 'Ledger'],
+          ['Payroll', 'Payroll'],
+        ]
+      : []),
+    ['Group summaries', 'Groups'],
+  ];
+  const sectionButton = (section) =>
+    `<button type="button" data-labour-tab="${section}" class="${tab === section ? 'active' : ''}" aria-pressed="${tab === section}">${section}</button>`;
+  return `<div class="tabbar account-tabs labour-desktop-nav" role="group" aria-label="Labour sections">${[...primary, ...secondary.map(([section]) => section)].map(sectionButton).join('')}</div>
+    <div class="labour-mobile-nav" role="group" aria-label="Labour sections">
+      ${primary.map(sectionButton).join('')}
+      <select id="labour-section-picker" aria-label="More labour sections">
+        <option value="" ${primary.includes(tab) ? 'selected' : ''} disabled>More</option>
+        ${secondary.map(([section, label]) => `<option value="${section}" ${tab === section ? 'selected' : ''}>${label}</option>`).join('')}
+      </select>
+    </div>`;
+}
+function labourFilters(phone) {
+  const site = projectId ? project(projectId) : 'All projects';
+  const period = from === to ? from : from + ' to ' + to;
+  const scopeLabel = [worker(workerId)?.name, site, period].filter(Boolean).join(' · ');
+  return `<div class="labour-register-controls">
+    <input type="search" id="labour-search" placeholder="Search workers or work…" aria-label="Search labour" value="${e(query)}">
+    <details class="labour-filter-panel" ${!phone || filterPanelOpen ? 'open' : ''}>
+      <summary>Filters</summary>
+      <div class="labour-filters">
+        <label>Project<select id="labour-project" aria-label="Labour project"><option value="">All assigned projects</option>${ctx.projects.map((p) => `<option value="${p.id}" ${projectId === p.id ? 'selected' : ''}>${e(p.name)}</option>`).join('')}</select></label>
+        <label>Worker<select id="labour-worker" aria-label="Labour worker"><option value="">All workers</option>${ctx.records.workers
+          .filter((w) => !projectId || w.project_id === projectId)
+          .map(
+            (w) =>
+              `<option value="${w.id}" ${workerId === w.id ? 'selected' : ''}>${e(w.code)} · ${e(w.name)}</option>`,
+          )
+          .join('')}</select></label>
+        <div class="labour-dates">
+          <label>From<input id="labour-from" type="date" value="${e(from)}"></label>
+          <label>To<input id="labour-to" type="date" value="${e(to)}"></label>
+        </div>
+      </div>
+    </details>
+    <small class="labour-filter-context">${e(scopeLabel)}</small>
+  </div>`;
+}
+function labourStats(phone) {
+  const recorded = rows('attendance').filter(
+    (a) => inPeriod(a.work_date) && a.status === 'Recorded',
+  );
+  const entries = recorded.filter((a) => date(a.work_date) === to);
+  const stat = (label, value, note = '') =>
+    `<div class="stat"><div class="stat-label">${label}</div><div class="stat-value">${value}</div>${note ? `<div class="stat-foot">${note}</div>` : ''}</div>`;
+  const t = ctx.records.can_view_pay ? totals() : null;
+  return `<div class="stats labour-stats">
+    ${
+      tab === 'Attendance'
+        ? stat(
+            'Present / half day',
+            entries.filter((a) => ['Present', 'Half day'].includes(a.attendance_status)).length,
+            e(to),
+          ) + stat('Absent', entries.filter((a) => a.attendance_status === 'Absent').length, e(to))
+        : stat('Active workers', rows('workers').filter((w) => w.active).length) +
+          stat('Attendance in period', recorded.length)
+    }
+  </div>${
+    t
+      ? `<details class="labour-pay-summary" ${!phone || paySummaryOpen ? 'open' : ''}>
+    <summary>Wage totals for the period</summary>
+    <div class="stats labour-stats">
+      ${stat('Earned', money(t.wages))}
+      ${stat('Paid', money(t.payments), 'Including advances')}
+      ${stat('Closing net balance', money(t.closing), 'Opening ' + money(t.opening))}
+    </div>
+  </details>`
+      : ''
+  }`;
 }
 export function labourView(context) {
   ctx = context;
+  if (notificationRecordId && tab === 'Attendance') {
+    const entry = ctx.records.attendance.find((record) => record.id === notificationRecordId);
+    if (entry) from = to = date(entry.work_date);
+    notificationRecordId = '';
+  }
   if (!ctx.can('view:labour'))
     return '<div class="summary-note">Ask a director to assign individual labour access to your account.</div>';
-  if (tab === 'Payroll' && !ctx.records.can_view_pay) tab = 'Workers';
+  if (!ctx.records.can_view_pay && ['Payments', 'Worker ledger', 'Payroll'].includes(tab))
+    tab = 'Workers';
   if (tab === 'Payroll')
-    return `<div class="page-heading"><div><h1>Labour payroll</h1><p class="sub">Verified attendance, independent approval and payment evidence.</p></div></div><div class="tabbar account-tabs">${['Workers', 'Attendance', 'Payments', 'Worker ledger', 'Payroll', 'Group summaries'].map((t) => `<button data-labour-tab="${t}" class="${tab === t ? 'active' : ''}">${t}</button>`).join('')}</div><section id="payroll-host" aria-live="polite">Loading payroll…</section>`;
-  const t = totals(),
-    active = rows('workers').filter((w) => w.active).length,
-    dayEntries = rows('attendance').filter(
-      (a) => date(a.work_date) === to && a.status === 'Recorded',
-    );
-  return `<div class="page-heading labour-heading"><div><h1>Labour, work & wages</h1><p class="sub">A complete record for each worker, from the first day on site to the final payment.</p></div><div class="actions">${buttons()}</div></div><div class="tabbar account-tabs">${['Workers', 'Attendance', ...(ctx.records.can_view_pay ? ['Payments', 'Worker ledger', 'Payroll'] : []), 'Group summaries'].map((t) => `<button data-labour-tab="${t}" class="${tab === t ? 'active' : ''}">${t}</button>`).join('')}</div><div class="labour-filters"><input id="labour-search" placeholder="Search workers or work…" aria-label="Search labour" value="${e(query)}"><select id="labour-project" aria-label="Labour project"><option value="">All assigned projects</option>${ctx.projects.map((p) => `<option value="${p.id}" ${projectId === p.id ? 'selected' : ''}>${e(p.name)}</option>`).join('')}</select><select id="labour-worker" aria-label="Labour worker"><option value="">All workers</option>${ctx.records.workers
-    .filter((w) => !projectId || w.project_id === projectId)
-    .map(
-      (w) =>
-        `<option value="${w.id}" ${workerId === w.id ? 'selected' : ''}>${e(w.code)} · ${e(w.name)}</option>`,
-    )
-    .join(
-      '',
-    )}</select><label>From<input id="labour-from" type="date" value="${from}"></label><label>To<input id="labour-to" type="date" value="${to}"></label></div><div class="stats labour-stats"><div class="stat"><div class="stat-label">Active workers</div><div class="stat-value">${active}</div><div class="stat-foot">${dayEntries.filter((a) => ['Present', 'Half day'].includes(a.attendance_status)).length} present · ${dayEntries.filter((a) => a.attendance_status === 'Absent').length} absent on ${to}</div></div>${ctx.records.can_view_pay ? `<div class="stat"><div class="stat-label">Earned in period</div><div class="accounts-value">${money(t.wages)}</div><div class="stat-foot">Recorded attendance, overtime and adjustments</div></div><div class="stat"><div class="stat-label">Paid in period</div><div class="accounts-value">${money(t.payments)}</div><div class="stat-foot">Includes wage payments and advances</div></div><div class="stat"><div class="stat-label">Closing net balance</div><div class="accounts-value">${money(t.closing)}</div><div class="stat-foot">Opening ${money(t.opening)} · ${t.closing < 0 ? 'Advance / credit balance' : 'Net amount due'}</div></div>` : `<div class="stat"><div class="stat-label">Recorded days in period</div><div class="stat-value">${rows('attendance').filter((a) => inPeriod(a.work_date) && a.status === 'Recorded').length}</div><div class="stat-foot">Wage and payment visibility is restricted.</div></div>`}</div>${tab === 'Workers' ? workersTable() : tab === 'Attendance' ? attendanceTable() : tab === 'Payments' ? paymentsTable() : tab === 'Worker ledger' ? ledger() : groups()}<p class="accounts-note">Individual attendance contributes to the worker wage ledger. Group summaries are separate estimates and are not counted again. Payment entries record money already paid; they do not transfer money. Site verification is a separate control: Pending, Returned and Legacy attendance still appear in the existing wage ledger. New wage payments require an approved batch in Payroll. Advances remain a separate flow. Negative net balances represent advances or credit.</p>`;
+    return `<div class="labour-workspace"><div class="page-heading"><div><h1>Labour payroll</h1><p class="sub">Verified attendance, approvals and payment evidence.</p></div></div>${labourNavigation()}<section id="payroll-host" aria-live="polite">Loading payroll…</section></div>`;
+  const phone = isPhone();
+  const content =
+    tab === 'Workers'
+      ? workersTable()
+      : tab === 'Attendance'
+        ? attendanceTable()
+        : tab === 'Payments'
+          ? paymentsTable()
+          : tab === 'Worker ledger'
+            ? ledger()
+            : groups();
+  return `<div class="labour-workspace">
+    <div class="page-heading labour-heading">
+      <h1>Labour &amp; attendance</h1>
+      ${buttons()}
+    </div>
+    ${labourNavigation()}
+    ${labourFilters(phone)}
+    ${labourStats(phone)}
+    <h2 class="labour-register-title">${tab}</h2>
+    ${content}
+    <details class="labour-register-help"><summary>Attendance and wage rules</summary><p class="accounts-note">Individual attendance contributes to the worker wage ledger. Group summaries are separate estimates. Payment entries record money already paid. Pending, Returned and Legacy attendance still appear in the existing wage ledger. New wage payments require an approved batch in Payroll. Advances remain a separate flow. Negative net balances represent advances or credit.</p></details>
+  </div>`;
 }
 function workersTable() {
   return table(
     [
       'Worker / trade',
       'Project',
-      'Work status as of ' + to,
+      'Latest recorded work',
       ...(ctx.records.can_view_pay ? ['Wage basis / rate', 'Net balance'] : []),
       'Account',
       'Actions',
@@ -232,57 +342,56 @@ function workersTable() {
           .sort((a, b) => date(b.work_date).localeCompare(date(a.work_date)))[0],
         t = totals(w.id);
       return [
-        `<button class="report-link" data-worker-detail="${e(w.id)}">${e(w.name)}</button><small>${e(w.code)} · ${e(w.trade)}<br>${e(w.phone)}</small>`,
+        `<button type="button" class="report-link labour-person" data-worker-detail="${e(w.id)}">${e(w.name)}</button><small>${e(w.code)} · ${e(w.trade)}<br>${e(w.phone)}</small>`,
         e(project(w.project_id)),
         latest
           ? `${badge(latest.work_status)}<br><small>${date(latest.work_date)} · ${e(latest.work_description)}</small>`
           : badge('Not recorded'),
         ...(ctx.records.can_view_pay
           ? [
-              `${e(w.wage_basis || 'Daily')} · ${money(w.wage_basis === 'Hourly' ? w.hourly_rate : w.daily_rate)} / ${w.wage_basis === 'Hourly' ? 'hour' : 'day'}`,
+              `${money(w.wage_basis === 'Hourly' ? w.hourly_rate : w.daily_rate)} / ${w.wage_basis === 'Hourly' ? 'hour' : 'day'}`,
               money(t.closing),
             ]
           : []),
         badge(w.active ? 'Active' : 'Inactive'),
-        `<div class="account-row-actions">${ctx.records.can_view_pay ? `<button class="linkbutton" data-worker-ledger="${w.id}">Ledger</button>` : ''}${ctx.can('manage:labour') ? `<button class="linkbutton" data-worker-edit="${w.id}">Edit</button>` : ''}${w.active && ctx.can('create:attendance') ? `<button class="linkbutton" data-worker-attend="${w.id}">Mark day</button>` : ''}${ctx.can('pay:labour') ? `<button class="linkbutton" data-worker-pay="${w.id}">Advance</button>` : ''}</div>`,
+        `<div class="account-row-actions labour-row-actions">${w.active && ctx.can('create:attendance') ? `<button class="linkbutton labour-primary-action" data-worker-attend="${w.id}">Mark day</button>` : ''}${ctx.records.can_view_pay ? `<button class="linkbutton" data-worker-ledger="${w.id}">Ledger</button>` : ''}${ctx.can('manage:labour') ? `<button class="linkbutton" data-worker-edit="${w.id}">Edit</button>` : ''}${ctx.can('pay:labour') ? `<button class="linkbutton" data-worker-pay="${w.id}">Advance</button>` : ''}</div>`,
       ];
     }),
+    'labour-workers-table',
   );
 }
 function attendanceTable() {
-  return (
-    '<details class="attendance-rule-help"><summary>How attendance verification works</summary><p>A different authorized person must verify attendance, including entries recorded by an administrator.</p><ol><li>Administrator: open Management → Staff & teams → Users & logins.</li><li>Edit the verifier’s account, assign the relevant project, and enable View individual labour and attendance plus Independently verify or return individual labour attendance.</li><li>Verifier: open Labour & attendance → Attendance, select the correct dates/project and choose Verify / return.</li></ol><p>Use a different verifier for records you entered yourself. Returned records must be corrected through Void / correct and re-entry; verification does not change the saved wage.</p></details>' +
-    table(
-      [
-        'Date',
-        'Worker / project',
-        'Attendance',
-        'Work & status',
-        'Hours / OT',
-        ...(ctx.records.can_view_pay ? ['Earned'] : []),
-        'Record',
-        'Site verification',
-        'Actions',
-      ],
-      rows('attendance')
-        .filter((a) => inPeriod(a.work_date))
-        .sort((a, b) => date(b.work_date).localeCompare(date(a.work_date)))
-        .map((a) => [
-          date(a.work_date),
-          `<button class="report-link" data-worker-detail="${e(a.worker_id)}">${e(worker(a.worker_id)?.name)}</button><small>${e(project(a.project_id))}</small>`,
-          badge(a.attendance_status),
-          `${badge(a.work_status)}<br><small>${e(a.stage_title || 'Stage not recorded')}<br>${e(a.work_description)}</small>`,
-          `${a.hours} h + ${a.overtime_hours} OT`,
-          ...(ctx.records.can_view_pay
-            ? [
-                `<strong>${money(a.earned)}</strong>${Number(a.allowance) || Number(a.deduction) ? `<small>Adjustments: +${money(a.allowance)} / −${money(a.deduction)}</small>` : ''}`,
-              ]
-            : []),
-          `${badge(a.status)}${a.void_reason ? '<br><small>' + e(a.void_reason) + '</small>' : ''}`,
-          `${badge(a.verification_status || 'Legacy')}<br><small>${e(a.verified_by_name || 'Not independently checked')}<br>${e(a.verification_note || '')}</small>`,
-          `<div class="account-row-actions">${a.can_verify ? `<button class="linkbutton" data-attendance-review="${e(a.id)}">${a.verification_status === 'Verified' ? 'Review verification' : 'Verify / return'}</button>` : ''}${!a.can_verify && a.verification_block_reason ? `<small class="attendance-block-reason">${e(a.verification_block_reason)}</small>` : ''}${(ctx.records.reviews || []).some((r) => r.attendance_id === a.id) ? `<button class="linkbutton" data-attendance-history="${e(a.id)}">Review history</button>` : ''}${a.status === 'Recorded' && ctx.can('void:labour') ? `<button class="linkbutton danger-link" data-labour-void="attendance:${a.id}">Void / correct</button>` : ''}</div>`,
-        ]),
-    )
+  return table(
+    [
+      'Date',
+      'Worker / project',
+      'Attendance',
+      'Work & status',
+      'Hours / OT',
+      ...(ctx.records.can_view_pay ? ['Earned'] : []),
+      'Record',
+      'Site verification',
+      'Actions',
+    ],
+    rows('attendance')
+      .filter((a) => inPeriod(a.work_date))
+      .sort((a, b) => date(b.work_date).localeCompare(date(a.work_date)))
+      .map((a) => [
+        `<span data-record-id="${e(a.id)}">${date(a.work_date)}</span>`,
+        `<button type="button" class="report-link labour-person" data-worker-detail="${e(a.worker_id)}">${e(worker(a.worker_id)?.name)}</button><small>${e(project(a.project_id))}</small>`,
+        badge(a.attendance_status),
+        `${badge(a.work_status)}<br><small>${e(a.stage_title || 'Stage not recorded')}<br>${e(a.work_description)}</small>`,
+        `${a.hours} h + ${a.overtime_hours} OT`,
+        ...(ctx.records.can_view_pay
+          ? [
+              `<strong>${money(a.earned)}</strong>${Number(a.allowance) || Number(a.deduction) ? `<small>Adjustments: +${money(a.allowance)} / −${money(a.deduction)}</small>` : ''}`,
+            ]
+          : []),
+        `${badge(a.status)}${a.void_reason ? '<br><small>' + e(a.void_reason) + '</small>' : ''}`,
+        `${badge(a.verification_status || 'Legacy')}<br><small>${e(a.verified_by_name || 'Not independently checked')}<br>${e(a.verification_note || '')}</small>`,
+        `<div class="account-row-actions labour-row-actions">${a.can_verify ? `<button class="linkbutton labour-primary-action" data-attendance-review="${e(a.id)}">${a.verification_status === 'Verified' ? 'Review verification' : 'Verify / return'}</button>` : ''}${!a.can_verify && a.verification_block_reason ? `<small class="attendance-block-reason">${e(a.verification_block_reason)}</small>` : ''}${(ctx.records.reviews || []).some((r) => r.attendance_id === a.id) ? `<button class="linkbutton" data-attendance-history="${e(a.id)}">Review history</button>` : ''}${a.status === 'Recorded' && ctx.can('void:labour') ? `<button class="linkbutton danger-link" data-labour-void="attendance:${a.id}">Void / correct</button>` : ''}</div>`,
+      ]),
+    'labour-attendance-table',
   );
 }
 function paymentsTable() {
@@ -375,9 +484,9 @@ const field = (name, label, value = '', type = 'text', extra = '') =>
   `<label class="field">${label}<input name="${name}" type="${type}" value="${e(value)}" required ${extra}></label>`;
 const select = (name, label, options, value) =>
   `<label class="field">${label}<select name="${name}" required>${options.map(([v, l]) => `<option value="${e(v)}" ${v === value ? 'selected' : ''}>${e(l)}</option>`).join('')}</select></label>`;
-function form(title, body, submit) {
+function form(title, body, submit, saveLabel = 'Save record') {
   ctx.modal(
-    `<form id="labour-form"><div class="modal-header"><h2>${title}</h2><button data-close type="button" aria-label="Close">×</button></div><div class="form-grid">${body}</div><p class="form-error" id="labour-error" role="alert"></p><div class="modal-footer"><button class="btn secondary" type="button" id="labour-cancel">Cancel</button><button class="btn">Save record</button></div></form>`,
+    `<form id="labour-form"><div class="modal-header"><h2>${title}</h2><button data-close type="button" aria-label="Close">×</button></div><div class="form-grid">${body}</div><p class="form-error" id="labour-error" role="alert"></p><div class="modal-footer"><button class="btn secondary" type="button" id="labour-cancel">Cancel</button><button class="btn" type="submit">${saveLabel}</button></div></form>`,
   );
   const f = document.querySelector('#labour-form');
   document.querySelector('#labour-cancel').onclick = ctx.close;
@@ -386,8 +495,9 @@ function form(title, body, submit) {
     const button = ev.submitter;
     button.disabled = true;
     try {
-      await submit(Object.fromEntries(new FormData(f)), f);
+      const submitted = await submit(Object.fromEntries(new FormData(f)), f);
       ctx.close();
+      if (submitted?.offline_queued) return;
       await ctx.refresh();
       ctx.toast('Labour record saved');
     } catch (err) {
@@ -519,7 +629,7 @@ function attendanceStageField() {
           '</option>',
       )
       .join('') +
-    '</select><small>One running stage is tagged automatically. Choose a stage when work overlaps. The stage must have started on the attendance date.</small></label>'
+    '</select><small class="attendance-stage-help">Choose the stage where this work took place.</small></label>'
   );
 }
 function attendanceEditor(id) {
@@ -645,7 +755,7 @@ function musterEditor() {
     ) +
       field('work_date', 'Work date', today(), 'date') +
       attendanceStageField() +
-      '<label class="field wide">Work / location / notes for these entries<input name="work_description" maxlength="1000"></label><div class="wide muster-wrap"><p class="accounts-note">Select workers to record. Existing attendance for this date is excluded. Each worker keeps their own agreed wage rate.</p><div id="muster-rows"></div></div>',
+      `<details class="wide labour-muster-note" ${isPhone() ? '' : 'open'}><summary>Work note for all workers</summary><label class="field">Work / location / notes for these entries<input name="work_description" maxlength="1000"></label></details><section class="wide muster-wrap" aria-labelledby="muster-workers-heading"><div class="labour-muster-heading"><h3 id="muster-workers-heading">Workers to record</h3><small id="muster-selection" aria-live="polite"></small></div><p class="accounts-note">Workers already recorded for this date are excluded.</p><div id="muster-rows"></div></section>`,
     (b) => {
       const entries = [...f.querySelectorAll('.muster-row')]
         .filter((r) => r.querySelector('[data-key="include"]').checked)
@@ -659,9 +769,20 @@ function musterEditor() {
           work_description: b.work_description,
           milestone_id: b.milestone_id,
         }));
+      if (!entries.length) throw new Error('Select at least one worker.');
       return ctx.api('labour/muster', 'POST', { work_date: b.work_date, entries });
     },
+    'Save attendance',
   );
+  const roster = f.querySelector('#muster-rows');
+  const selected = f.querySelector('#muster-selection');
+  const updateSelection = () => {
+    const count = roster.querySelectorAll('[data-key="include"]:checked').length;
+    selected.textContent = `${count} selected`;
+  };
+  roster.addEventListener('change', (event) => {
+    if (event.target.matches('[data-key="include"]')) updateSelection();
+  });
   function draw() {
     filterAttendanceStages(f, f.elements.project_id.value);
     const ws = ctx.records.workers.filter(
@@ -675,15 +796,16 @@ function musterEditor() {
             a.status === 'Recorded',
         ),
     );
-    document.querySelector('#muster-rows').innerHTML = ws.length
+    roster.innerHTML = ws.length
       ? ws
           .map((original) => {
             const w = workerRateOn(original, f.elements.work_date.value);
-            return `<div class="muster-row" data-worker-id="${w.id}"><label class="check-row"><input data-key="include" type="checkbox" checked><span>${e(w.name)}<small>${e(w.trade)} · ${e(w.code)} · ${e(w.wage_basis || 'Daily')}</small></span></label><label>Attendance<select data-key="attendance_status">${['Present', 'Half day', 'Absent', 'Paid leave', 'Unpaid leave'].map((s) => `<option>${s}</option>`).join('')}</select></label><label>Hours<input data-key="hours" type="number" min="0" max="12" step="0.01" value="${w.standard_hours}"></label><label>OT<input data-key="overtime_hours" type="number" min="0" max="24" step="0.01" value="0"></label><label>Work<select data-key="work_status"><option>Working</option><option>Idle</option><option>Completed</option></select></label></div>`;
+            return `<div class="muster-row" data-worker-id="${w.id}"><label class="check-row"><input data-key="include" type="checkbox" checked><span>${e(w.name)}<small>${e(w.trade)} · ${e(w.code)} · ${e(w.wage_basis || 'Daily')}</small></span></label><label>Attendance<select data-key="attendance_status">${['Present', 'Half day', 'Absent', 'Paid leave', 'Unpaid leave'].map((s) => `<option>${s}</option>`).join('')}</select></label><label>Work status<select data-key="work_status"><option>Working</option><option>Idle</option><option>Completed</option></select></label><label>Regular hours<input data-key="hours" type="number" min="0" max="12" step="0.01" value="${w.standard_hours}"></label><label>Overtime hours<input data-key="overtime_hours" type="number" min="0" max="24" step="0.01" value="0"></label></div>`;
           })
           .join('')
       : '<p class="empty">No unmarked active workers for this project and date.</p>';
-    f.querySelectorAll('.muster-row').forEach(
+    updateSelection();
+    roster.querySelectorAll('.muster-row').forEach(
       (r) =>
         (r.querySelector('[data-key="attendance_status"]').onchange = () => {
           const s = r.querySelector('[data-key="attendance_status"]').value,
@@ -742,23 +864,40 @@ export function bindLabour() {
   document
     .querySelectorAll('[data-attendance-history]')
     .forEach((b) => (b.onclick = () => attendanceHistory(b.dataset.attendanceHistory)));
-  document.querySelectorAll('[data-labour-tab]').forEach(
-    (b) =>
-      (b.onclick = () => {
-        tab = b.dataset.labourTab;
-        ctx.render();
-      }),
-  );
-  document.querySelectorAll('[data-labour-add]').forEach(
-    (b) =>
-      (b.onclick = () =>
-        ({
-          worker: workerEditor,
-          attendance: attendanceEditor,
-          payment: paymentEditor,
-          muster: musterEditor,
-        })[b.dataset.labourAdd]()),
-  );
+  const changeTab = (section, focusSelector) => {
+    if (!section || tab === section) return;
+    tab = section;
+    ctx.render();
+    if (focusSelector) document.querySelector(focusSelector)?.focus({ preventScroll: true });
+  };
+  document.querySelectorAll('[data-labour-tab]').forEach((button) => {
+    button.onclick = () => {
+      const section = button.dataset.labourTab;
+      changeTab(section, isPhone() ? `.labour-mobile-nav [data-labour-tab="${section}"]` : '');
+    };
+  });
+  document.querySelector('#labour-section-picker')?.addEventListener('change', (event) => {
+    changeTab(event.target.value, '#labour-section-picker');
+  });
+  document.querySelectorAll('[data-labour-add]').forEach((button) => {
+    button.onclick = () => {
+      const menu = button.closest('details');
+      if (menu) menu.open = false;
+      const editor = {
+        worker: workerEditor,
+        attendance: attendanceEditor,
+        payment: paymentEditor,
+        muster: musterEditor,
+      }[button.dataset.labourAdd];
+      editor();
+    };
+  });
+  document.querySelector('.labour-filter-panel')?.addEventListener('toggle', (event) => {
+    if (isPhone()) filterPanelOpen = event.target.open;
+  });
+  document.querySelector('.labour-pay-summary')?.addEventListener('toggle', (event) => {
+    if (isPhone()) paySummaryOpen = event.target.open;
+  });
   document
     .querySelectorAll('[data-worker-edit]')
     .forEach((b) => (b.onclick = () => workerEditor(b.dataset.workerEdit)));
@@ -780,8 +919,14 @@ export function bindLabour() {
     .querySelectorAll('[data-labour-void]')
     .forEach((b) => (b.onclick = () => voidEditor(...b.dataset.labourVoid.split(':'))));
   if (tab === 'Payroll') {
-    loadPayroll({ ...ctx, root: document.querySelector('#payroll-host') });
-    return;
+    const batchId = notificationRecordId;
+    notificationRecordId = '';
+    return loadPayroll({
+      ...ctx,
+      projectId,
+      batchId,
+      root: document.querySelector('#payroll-host'),
+    });
   }
   const pf = document.querySelector('#labour-project');
   if (!pf) return;

@@ -729,7 +729,7 @@ test('equipment transfer preserves project and driver handover history', async (
   );
 });
 
-test('fuel request requires independent approval before actual refill is recorded', async () => {
+test('fuel request requires an authorized approval before actual refill is recorded', async () => {
   const driverUser = await req('users', 'POST', {
       name: 'Fuel Driver',
       email: 'fuel-driver@resources.test',
@@ -769,6 +769,12 @@ test('fuel request requires independent approval before actual refill is recorde
   );
   assert.equal(request.status, 201);
   assert.equal(request.data.status, 'Pending');
+  assert.equal(
+    (await req('site-resources', 'GET', null, driver)).data.equipment_fuel_requests.find(
+      (row) => row.id === request.data.id,
+    )?.can_approve,
+    false,
+  );
   assert(
     (await req('site-resources')).data.equipment_fuel_requests.some(
       (x) => x.id === request.data.id,
@@ -809,19 +815,42 @@ test('fuel request requires independent approval before actual refill is recorde
     ).status,
     409,
   );
-  const fulfilled = await req(
-    'site-resources/equipment-fuel-requests/' + request.data.id,
+  const refillPath = 'site-resources/equipment-fuel-requests/' + request.data.id;
+  const refill = {
+    status: 'Fulfilled',
+    fulfilled_quantity: 175,
+    refill_amount: 28000,
+    fulfilled_date: '2026-10-26',
+    receipt_reference: 'FUEL-SLIP-01',
+  };
+  const missing = await req(refillPath, 'PATCH', refill, driver);
+  assert.equal(missing.status, 400);
+  assert.match(missing.data.error, /fuel bill or payment receipt/);
+  const invalid = await req(
+    refillPath,
     'PATCH',
     {
-      status: 'Fulfilled',
-      fulfilled_quantity: 175,
-      refill_amount: 28000,
+      ...refill,
+      invoice_photo: { name: 'receipt.png', data: 'aGVsbG8=' },
+    },
+    driver,
+  );
+  assert.equal(invalid.status, 400);
+  assert.equal(
+    (await req('site-resources')).data.equipment_fuel_requests.find(
+      (row) => row.id === request.data.id,
+    )?.status,
+    'Approved',
+  );
+  const fulfilled = await req(
+    refillPath,
+    'PATCH',
+    {
+      ...refill,
       invoice_photo: {
         name: 'invoice.png',
         data: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]).toString('base64'),
       },
-      fulfilled_date: '2026-10-26',
-      receipt_reference: 'FUEL-SLIP-01',
     },
     driver,
   );
@@ -840,6 +869,204 @@ test('fuel request requires independent approval before actual refill is recorde
   assert.equal(linked.length, 1);
   assert.equal(linked[0].refill_amount, 28000);
   assert.equal(linked[0].invoice_photo.name, 'invoice.png');
+});
+
+test('a storekeeper refills approved equipment from site fuel stock using a slip', async () => {
+  const email = 'drum-storekeeper@resources.test';
+  const password = 'Test-drum-storekeeper-123!';
+  const staff = await req('users', 'POST', {
+    name: 'Fuel Storekeeper',
+    email,
+    password,
+    role: 'storekeeper',
+    project_ids: [project.id],
+  });
+  assert.equal(staff.status, 201, JSON.stringify(staff.data));
+  const storekeeper = (await req('login', 'POST', { email, password }, null)).cookie;
+  const machine = await req('site-resources/equipment', 'POST', {
+    project_id: project.id,
+    name: 'Site crane',
+    category: 'Crane',
+    registration: 'CRANE-DRUM-01',
+    ownership: 'In-house',
+    opening_meter: 0,
+  });
+  const stock = await req(
+    'site-resources/materials',
+    'POST',
+    {
+      project_id: project.id,
+      name: 'Diesel',
+      category: 'Fuel',
+      unit: 'litres',
+      store_location: 'Drum 1',
+      opening_stock: 60,
+      minimum: 10,
+    },
+    storekeeper,
+  );
+  assert.equal(stock.status, 201, JSON.stringify(stock.data));
+  const request = await req('site-resources/equipment-fuel-requests', 'POST', {
+    equipment_id: machine.data.id,
+    request_date: '2026-10-26',
+    requested_quantity: 70,
+    purpose: 'Crane work',
+    destination: 'Site drum',
+  });
+  assert.equal(request.status, 201, JSON.stringify(request.data));
+  const path = 'site-resources/equipment-fuel-requests/' + request.data.id;
+  const refill = {
+    status: 'Fulfilled',
+    fulfilled_quantity: 45.75,
+    fulfilled_date: '2026-10-26',
+    receipt_reference: 'DRUM-SLIP-01',
+    fuel_stock_id: stock.data.id,
+  };
+  assert.equal((await req(path, 'PATCH', refill, storekeeper)).status, 409);
+  assert.equal((await req(path, 'PATCH', { status: 'Approved' }, supervisor)).status, 200);
+  const approved = (
+    await req('site-resources', 'GET', null, storekeeper)
+  ).data.equipment_fuel_requests.find((r) => r.id === request.data.id);
+  assert.equal(approved.can_fulfil_station, false);
+  assert.deepEqual(approved.fuel_stock_options, [
+    { id: stock.data.id, label: 'Diesel · Drum 1', stock: 60 },
+  ]);
+  assert.equal(
+    (await req(path, 'PATCH', { ...refill, fulfilled_quantity: 61 }, storekeeper)).status,
+    409,
+  );
+  assert.equal(
+    (await req(path, 'PATCH', { ...refill, fuel_stock_id: machine.data.id }, storekeeper)).status,
+    404,
+  );
+  const results = await Promise.all([
+    req(path, 'PATCH', refill, storekeeper),
+    req(path, 'PATCH', refill, storekeeper),
+  ]);
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+  const fulfilled = results.find((r) => r.status === 200).data;
+  assert.equal(fulfilled.status, 'Fulfilled');
+  assert.equal(fulfilled.invoice_photo, null);
+  const records = (await req('site-resources')).data;
+  assert.equal(records.materials.find((m) => m.id === stock.data.id).stock, 14.25);
+  assert.equal(
+    records.equipment_fuel_requests.find((r) => r.id === request.data.id).stock_source,
+    'Diesel · Drum 1',
+  );
+  const moves = records.material_transactions.filter((m) => m.material_id === stock.data.id);
+  assert.equal(moves.length, 1);
+  assert.equal(moves[0].id, fulfilled.stock_movement_id);
+  assert.equal(moves[0].quantity, 45.75);
+  assert.equal(moves[0].destination, 'CRANE-DRUM-01');
+  const receipt = await req(
+    'site-resources/material-transactions',
+    'POST',
+    {
+      material_id: stock.data.id,
+      type: 'Receipt',
+      transaction_date: '2026-10-27',
+      quantity: 25.75,
+      reference: 'DRUM-SUPPLY-01',
+    },
+    storekeeper,
+  );
+  assert.equal(receipt.status, 201, JSON.stringify(receipt.data));
+  const updatedDrum = (await req('site-resources', 'GET', null, storekeeper)).data.materials.find(
+    (m) => m.id === stock.data.id,
+  );
+  assert.equal(updatedDrum.project_id, project.id);
+  assert.equal(updatedDrum.stock, 40);
+  assert.equal(updatedDrum.is_fuel_stock, true);
+  assert(!(await req('commerce')).data.fuel_expenses.some((r) => r.id === request.data.id));
+  assert(
+    !(await req('projects/' + project.id + '/material-use')).data.issues.some(
+      (r) => r.id === moves[0].id,
+    ),
+  );
+});
+
+test('authorized reviewers can approve their own and other users’ fuel and maintenance requests', async () => {
+  const machine = await req('site-resources/equipment', 'POST', {
+    project_id: project.id,
+    name: 'Supervisor approval truck',
+    category: 'Truck',
+    registration: 'SUP-APPROVAL-01',
+    ownership: 'In-house',
+    opening_meter: 0,
+  });
+  assert.equal(machine.status, 201);
+  const reviewer = {
+    email: 'request-reviewer@resources.test',
+    password: 'Test-request-reviewer-123!',
+  };
+  const reviewerUser = await req('users', 'POST', {
+    ...reviewer,
+    name: 'Assigned fuel and maintenance reviewer',
+    role: 'driver',
+    permissions: ['approve:equipment_logs'],
+    project_ids: [project.id],
+  });
+  assert.equal(reviewerUser.status, 201, JSON.stringify(reviewerUser.data));
+  const reviewerAuth = (await req('login', 'POST', reviewer, null)).cookie;
+  const shared = { equipment_id: machine.data.id, request_date: '2026-12-16' };
+  for (const [kind, body, approval, recordKey, attentionKind] of [
+    [
+      'equipment-fuel-requests',
+      { requested_quantity: 30, purpose: 'Transport' },
+      { approved_quantity: 25 },
+      'equipment_fuel_requests',
+      'fuel_requests',
+    ],
+    [
+      'equipment-maintenance-requests',
+      {
+        issue: 'Routine service',
+        maintenance_type: 'Service',
+        urgency: 'Normal',
+        estimated_cost: 4500,
+      },
+      { approved_amount: 4000 },
+      'equipment_maintenance_requests',
+      'maintenance_requests',
+    ],
+  ]) {
+    const path = 'site-resources/' + kind;
+    const request = await req(path, 'POST', { ...shared, ...body }, supervisor);
+    assert.equal(request.status, 201, JSON.stringify(request.data));
+    const records = (await req('site-resources', 'GET', null, supervisor)).data;
+    assert.equal(records[recordKey].find((row) => row.id === request.data.id)?.can_approve, true);
+    const attention = (await req('attention', 'GET', null, supervisor)).data;
+    assert.ok(
+      attention.some(
+        (item) => item.id === request.data.id && item.kind === 'approval:' + attentionKind,
+      ),
+    );
+    const decision = await req(
+      path + '/' + request.data.id,
+      'PATCH',
+      { ...approval, status: 'Approved' },
+      supervisor,
+    );
+    assert.equal(decision.status, 200, JSON.stringify(decision.data));
+    assert.equal(decision.data.status, 'Approved');
+    assert.equal(decision.data.reviewed_by, request.data.requested_by);
+
+    const other = await req(path, 'POST', { ...shared, ...body }, supervisor);
+    assert.equal(other.status, 201);
+    const reviewerRecords = (await req('site-resources', 'GET', null, reviewerAuth)).data;
+    assert.equal(
+      reviewerRecords[recordKey].find((row) => row.id === other.data.id)?.can_approve,
+      true,
+    );
+    const otherDecision = await req(
+      path + '/' + other.data.id,
+      'PATCH',
+      { ...approval, status: 'Approved' },
+      reviewerAuth,
+    );
+    assert.equal(otherDecision.status, 200, JSON.stringify(otherDecision.data));
+    assert.equal(otherDecision.data.reviewed_by, reviewerUser.data.id);
+  }
 });
 
 test('machine log API replays identical submission references without duplicate work records', async () => {

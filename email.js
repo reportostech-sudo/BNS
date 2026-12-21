@@ -4,6 +4,14 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+export function validEmailRecipient(value) {
+  return (
+    typeof value === 'string' &&
+    value.length <= 254 &&
+    /^[^\s<>@,;:()"\\]+@[^\s<>@,;:()"\\]+\.[^\s<>@,;:()"\\]+$/.test(value)
+  );
+}
+
 export function emailConfiguration(env = process.env) {
   if (env.EMAIL_ENABLED !== 'true') return null;
   const mode = env.EMAIL_TRANSPORT || 'smtp';
@@ -74,18 +82,33 @@ export async function createEmailService({
     const factory = createTransport || (await import('nodemailer')).default.createTransport;
     transport = factory(configuration.transport);
   }
+  async function sendMessage({ to, subject, text }, attachment) {
+    if (!validEmailRecipient(to)) throw Error('Provide one valid recipient email address.');
+    if (!subject || /[\r\n]/.test(subject) || subject.length > 200)
+      throw Error('Provide a subject of up to 200 characters without line breaks.');
+    if (typeof text !== 'string' || !text.trim() || text.length > 100000)
+      throw Error('Provide an email body of up to 100000 characters.');
+    return transport.sendMail({
+      from: configuration.from,
+      to,
+      subject,
+      text,
+      ...(attachment ? { attachments: [attachment] } : {}),
+    });
+  }
   return {
     enabled: true,
     mode: configuration.mode || 'smtp',
     verify: () => transport.verify(),
-    async send({ to, subject, text }) {
-      if (!/^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(String(to || '')))
-        throw Error('Provide one valid recipient email address.');
-      if (!subject || /[\r\n]/.test(subject) || subject.length > 200)
-        throw Error('Provide a subject of up to 200 characters without line breaks.');
-      if (typeof text !== 'string' || !text.trim() || text.length > 100000)
-        throw Error('Provide an email body of up to 100000 characters.');
-      return transport.sendMail({ from: configuration.from, to, subject, text });
+    send: (message) => sendMessage(message),
+    async sendPdf(message, file) {
+      if (!Buffer.isBuffer(file?.buffer) || !/^[a-zA-Z0-9_-]+\.pdf$/.test(file.filename))
+        throw Error('Provide a generated PDF attachment.');
+      return sendMessage(message, {
+        filename: file.filename,
+        content: file.buffer,
+        contentType: 'application/pdf',
+      });
     },
     close: () => transport.close(),
   };

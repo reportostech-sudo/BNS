@@ -11,10 +11,20 @@ export function shortDate(value) {
   return String(value || '').slice(0, 10);
 }
 
-export function formatNpr(value, maximumFractionDigits = 0) {
-  return (
-    'NPR ' + new Intl.NumberFormat('en-IN', { maximumFractionDigits }).format(Number(value || 0))
-  );
+export function formatNpr(value, maximumFractionDigits = 2) {
+  const amount =
+    maximumFractionDigits < 2
+      ? new Intl.NumberFormat('en-IN', { maximumFractionDigits }).format(Number(value || 0))
+      : formatAmount(value, maximumFractionDigits);
+  return 'NPR ' + amount;
+}
+
+export function formatAmount(value, maximumFractionDigits = 2) {
+  return new Intl.NumberFormat('en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits,
+    trailingZeroDisplay: 'stripIfInteger',
+  }).format(Number(value || 0));
 }
 
 export function formatQuantity(value, maximumFractionDigits = 6) {

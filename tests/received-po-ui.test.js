@@ -17,6 +17,7 @@ test('Accounts advertises received PO processing without creating bills or expos
   assert.match(html, /data-account-receipts/);
   assert.match(html, /Received POs · 1/);
   assert.match(html, /1 received PO to process/);
+  assert.doesNotMatch(html, /Your accounts workflow/);
   assert.doesNotMatch(html, /data-account-add="purchase"/);
   assert.doesNotMatch(
     commerceView({ ...context, can: () => false }),
@@ -44,7 +45,7 @@ test('received PO uses correct supplier-invoice terminology and review actions',
     outstanding: 0,
     stage: 'Awaiting invoice',
   };
-  const html = commerceView({
+  const context = {
     can: (permission) => ['view:commerce', 'create:bills'].includes(permission),
     projects: [{ id: 'project-1', name: 'Project' }],
     records: {
@@ -54,11 +55,38 @@ test('received PO uses correct supplier-invoice terminology and review actions',
       allocations: [],
       received_po_queue: [row],
     },
-  });
+  };
+  const html = commerceView(context);
   assert.match(html, /Review PO & GRN/);
   assert.match(html, /Record supplier invoice/);
   assert.match(html, /Supplier invoice not recorded/);
+  assert.match(html, /aria-label="Received purchase orders" data-export-layout="register"/);
+  assert.match(html, /<dd data-export-line="Storekeeper">Storekeeper<\/dd>/);
+  assert.match(html, /<dd data-export-line="GRN">GRN-001<\/dd>/);
+  assert.match(html, /<dd data-export-line="Accepted">80 bag<\/dd>/);
+  assert.match(html, /<dd data-export-line="Pending">20 bag<\/dd>/);
+  assert.doesNotMatch(html, /data-export-line="Cancelled"/);
   assert.doesNotMatch(html, /Prepare supplier invoice/);
+  const pending = commerceView({
+    ...context,
+    can: (permission) => ['view:commerce', 'create:payments'].includes(permission),
+    records: {
+      ...context.records,
+      received_po_queue: [
+        {
+          ...row,
+          bill_id: 'bill-1',
+          bill_number: 'INV-320',
+          bill_status: 'Posted',
+          outstanding: 19775,
+          stage: 'Payment pending',
+        },
+      ],
+    },
+  });
+  assert.match(pending, /<dd data-export-line="Invoice">INV-320<\/dd>/);
+  assert.match(pending, /<dd data-export-line="Outstanding">NPR 19,775<\/dd>/);
+  assert.match(pending, /data-bill-pay="bill-1">Record payment/);
   selectAccountSection('Overview');
 });
 
@@ -96,6 +124,7 @@ test('Accounts includes the controlled day-to-day expense register', () => {
   assert.match(html, /Record expense/);
   assert.match(html, /Site stationery/);
   assert.match(html, /data-day-expense-review="expense-1:Approved"/);
-  assert.match(html, /independent approval or rejection/);
+  assert.match(html, /Awaiting independent review/);
+  assert.doesNotMatch(html, /independent approval or rejection → accounting reconciliation/);
   selectAccountSection('Overview');
 });

@@ -1,3 +1,14 @@
+import { newSubmissionId } from './field-drafts.js';
+const escape = (value) =>
+  String(value ?? '').replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
+  );
+const retrySafe = (path, mode, body) =>
+  ['daily_reports', 'site-resources/equipment-logs'].includes(path) ||
+  (mode === 'postgresql' &&
+    (/^(tasks(\/[^/]+\/messages)?|quality|safety|labour\/(attendance|muster))$/.test(path) ||
+      (/^projects\/[^/]+\/material-use$/.test(path) && body?.action === 'record')));
 const DB_NAME = 'nirman-field-v1';
 const DB_VERSION = 1;
 const QUEUE = 'queue';
@@ -28,7 +39,12 @@ const store = async (name, mode, work) => {
   const db = await openDb();
   try {
     const transaction = db.transaction(name, mode);
-    return await work(transaction.objectStore(name));
+    const completed = new Promise((resolve, reject) => {
+      transaction.oncomplete = resolve;
+      transaction.onabort = () => reject(transaction.error || Error('Device storage unavailable'));
+    });
+    const [result] = await Promise.all([work(transaction.objectStore(name)), completed]);
+    return result;
   } finally {
     db.close();
   }
@@ -76,32 +92,42 @@ async function prepareBody(value) {
   );
 }
 
-export function createOfflineField({ toast, refresh }) {
+export function createOfflineField({ toast, refresh, openReceipt, projectName }) {
   const installable = isSecureContext && 'serviceWorker' in navigator;
   let account = sessionStorage.getItem('nirman-offline-account') || '',
     csrf = '',
+    mode = '',
     syncing = false,
     button,
     panel;
-  const scoped = (path) => `${account}:${path}`;
+  const scoped = (path, owner = account) => `${owner}:${path}`;
   const items = async () => (await all(QUEUE)).filter((item) => item.account === account);
   const update = async () => {
     if (!button) return;
+    button.hidden = true;
+    if (!account) {
+      if (panel) panel.open = false;
+      return;
+    }
     if (!installable) {
       button.dataset.state = 'conflict';
       button.innerHTML = '<span class="offline-dot"></span><span>HTTPS required for offline</span>';
       return;
     }
     const queued = await items();
-    const conflicts = queued.filter((item) => item.state === 'Conflict').length;
+    const conflicts = queued.filter((item) =>
+      ['Conflict', 'Failed', 'Check record'].includes(item.state),
+    ).length;
+    const pending = queued.filter((item) => item.state !== 'Received');
+    button.hidden = pending.length === 0;
     button.dataset.state = conflicts
       ? 'conflict'
       : navigator.onLine
-        ? queued.length
+        ? pending.length
           ? 'syncing'
           : 'online'
         : 'offline';
-    button.innerHTML = `<span class="offline-dot"></span><span>${navigator.onLine ? (queued.length ? `${queued.length} pending` : 'Online') : `Offline${queued.length ? ` · ${queued.length} pending` : ''}`}${conflicts ? ` · ${conflicts} conflict` : ''}</span>`;
+    button.innerHTML = `<span class="offline-dot"></span><span>${navigator.onLine ? (pending.length ? `${pending.length} pending` : 'Online') : `Offline${pending.length ? ` · ${pending.length} pending` : ''}`}${conflicts ? ` · ${conflicts} conflict` : ''}</span>`;
     if (panel?.open) drawPanel(queued);
   };
   const drawPanel = (queued) => {
@@ -113,10 +139,18 @@ export function createOfflineField({ toast, refresh }) {
       };
       return;
     }
-    panel.innerHTML = `<div class="offline-panel-head"><div><strong>Field sync</strong><small>${navigator.onLine ? 'Connected' : 'Working without connection'}</small></div><button aria-label="Close sync status">×</button></div><div class="offline-panel-body">${queued.map((item) => `<article><strong>${item.method} ${item.path}</strong><small>${item.state} · ${new Date(item.created_at).toLocaleString()}</small>${item.error ? `<p>${item.error}</p>` : ''}${item.state === 'Conflict' ? `<button data-discard="${item.id}" class="linkbutton danger">Discard local change</button>` : ''}</article>`).join('') || '<p>Everything is synchronized.</p>'}</div>${queued.length && navigator.onLine ? '<button class="btn" id="offline-retry">Sync now</button>' : ''}`;
+    panel.innerHTML = `<div class="offline-panel-head"><div><strong>Field sync</strong><small>${navigator.onLine ? 'Connected' : 'Working without connection'}</small></div><button aria-label="Close sync status">×</button></div><div class="offline-panel-body">${queued.map((item) => `<article><strong>${escape(item.label || item.path)}</strong><small>${escape(projectName?.(item.project_id) || '')} · ${escape(item.state === 'Queued' ? 'On this device' : item.state)} · ${new Date(item.created_at).toLocaleString()}</small>${item.error ? `<p>${escape(item.error)}</p>` : ''}${item.state === 'Received' && ['tasks', 'daily_reports'].includes(item.path) && item.record_id ? `<button data-receipt="${escape(item.id)}">Open record</button>` : ''}${['Received', 'Conflict', 'Check record', 'Failed'].includes(item.state) ? `<button data-discard="${escape(item.id)}" class="linkbutton danger">${item.state === 'Received' ? 'Dismiss receipt' : 'Discard local entry'}</button>` : ''}</article>`).join('') || '<p>Everything is synchronized.</p>'}</div>${queued.some((i) => !['Received', 'Conflict', 'Check record'].includes(i.state)) && navigator.onLine ? '<button class="btn" id="offline-retry">Sync now</button>' : ''}`;
     panel.querySelector('[aria-label="Close sync status"]').onclick = () => {
       panel.open = false;
     };
+    panel.querySelectorAll('[data-receipt]').forEach(
+      (b) =>
+        (b.onclick = () => {
+          const item = queued.find((i) => i.id === b.dataset.receipt);
+          panel.open = false;
+          openReceipt?.(item.path, item.record_id);
+        }),
+    );
     panel.querySelector('#offline-retry')?.addEventListener('click', sync);
     panel.querySelectorAll('[data-discard]').forEach(
       (control) =>
@@ -126,30 +160,61 @@ export function createOfflineField({ toast, refresh }) {
         }),
     );
   };
-  const sync = async () => {
+  const replay = async () => {
     if (syncing || !navigator.onLine || !account || !csrf) return;
     syncing = true;
     let attempted = 0;
     try {
-      const pending = await items();
+      const owner = account,
+        token = csrf;
+      const pending = (await items()).filter(
+        (i) => !['Conflict', 'Received', 'Check record'].includes(i.state),
+      );
       attempted = pending.length;
       for (const item of pending) {
-        if (item.state === 'Conflict') continue;
+        if (account !== owner || csrf !== token) break;
+        if (item.state === 'Sending' && !retrySafe(item.path, item.mode, item.body)) {
+          await put(QUEUE, {
+            ...item,
+            state: 'Check record',
+            error: 'Check the register for a previous submission.',
+          });
+          continue;
+        }
+        await put(QUEUE, { ...item, state: 'Sending' });
+        await update();
         try {
           const response = await fetch('/api/' + item.path, {
             method: item.method,
             headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
             body: JSON.stringify(item.body),
           });
-          if (response.ok) await remove(QUEUE, item.id);
-          else if (response.status === 409 || response.status === 412)
+          if (response.ok) {
+            const saved = await response.json().catch(() => ({}));
+            await put(QUEUE, {
+              id: item.id,
+              account: owner,
+              path: item.path,
+              label: item.label,
+              project_id: item.project_id,
+              state: 'Received',
+              record_id: saved.id,
+              created_at: item.created_at,
+            });
+          } else if (response.status === 409 || response.status === 412)
             await put(QUEUE, {
               ...item,
               state: 'Conflict',
               error: (await response.json().catch(() => ({}))).error || 'Server record changed',
             });
-          else if (response.status === 401 || response.status === 403) break;
-          else
+          else if (response.status === 401 || response.status === 403) {
+            await put(QUEUE, {
+              ...item,
+              state: 'Failed',
+              error: 'Sign in and check project access before retrying.',
+            });
+            break;
+          } else
             await put(QUEUE, {
               ...item,
               state: 'Failed',
@@ -158,18 +223,35 @@ export function createOfflineField({ toast, refresh }) {
                 `Sync failed (${response.status})`,
             });
         } catch (error) {
-          if (networkError(error)) break;
+          if (networkError(error)) {
+            await put(QUEUE, {
+              ...item,
+              state: retrySafe(item.path, item.mode, item.body) ? 'Queued' : 'Check record',
+              error: 'Confirmation lost. Check the server record.',
+            });
+            break;
+          }
           await put(QUEUE, { ...item, state: 'Failed', error: error.message });
         }
       }
     } finally {
       syncing = false;
       await update();
-      if (attempted && !(await items()).length) refresh?.().catch(() => {});
+      if (attempted && (await items()).every((i) => i.state === 'Received'))
+        refresh?.().catch(() => {});
     }
   };
+  const sync = () =>
+    navigator.locks
+      ? navigator.locks.request(
+          'nirman-field-sync',
+          { ifAvailable: true },
+          (lock) => lock && replay(),
+        )
+      : replay();
   return {
-    configure(user, token) {
+    configure(user, token, storageMode) {
+      mode = storageMode;
       account = user?.id || '';
       csrf = token || '';
       if (account) sessionStorage.setItem('nirman-offline-account', account);
@@ -178,10 +260,17 @@ export function createOfflineField({ toast, refresh }) {
       if (account && navigator.onLine) sync();
     },
     async call(path, method, body, online) {
-      const prepared = body ? await prepareBody(body) : body;
+      const owner = account;
+      const eligible = installable && method === 'POST' && owner && queueable.test(path);
+      const id = eligible ? newSubmissionId() : null;
+      const prepared = body
+        ? await prepareBody(eligible ? { ...body, submission_id: body.submission_id || id } : body)
+        : body;
+      const startedOffline = eligible && !navigator.onLine;
       try {
+        if (startedOffline) throw new TypeError('Offline');
         const result = await online(prepared);
-        if (method === 'GET' && account && cacheable.test(path))
+        if (method === 'GET' && owner && account === owner && cacheable.test(path))
           await put(CACHE, {
             key: scoped(path),
             account,
@@ -191,12 +280,17 @@ export function createOfflineField({ toast, refresh }) {
           });
         return result;
       } catch (error) {
-        if (method === 'GET' && account && networkError(error) && cacheable.test(path)) {
+        if (
+          method === 'GET' &&
+          owner &&
+          account === owner &&
+          networkError(error) &&
+          cacheable.test(path)
+        ) {
           const cached = await store(CACHE, 'readonly', (s) => request(s, 'get', scoped(path)));
           if (cached) return cached.value;
         }
-        if (method === 'POST' && account && networkError(error) && queueable.test(path)) {
-          const id = crypto.randomUUID();
+        if (eligible && owner === account && networkError(error)) {
           const queuedBody = { ...prepared, submission_id: prepared?.submission_id || id };
           await put(QUEUE, {
             id,
@@ -204,20 +298,31 @@ export function createOfflineField({ toast, refresh }) {
             path,
             method,
             body: queuedBody,
-            state: 'Queued',
+            mode,
+            project_id: prepared.project_id,
+            label: prepared.activity || prepared.title || path,
+            state: startedOffline || retrySafe(path, mode, prepared) ? 'Queued' : 'Check record',
             created_at: new Date().toISOString(),
           });
           await update();
-          toast?.('Saved offline. It will sync when connection returns.');
+          toast?.(
+            startedOffline || retrySafe(path, mode, prepared)
+              ? 'On this device. Awaiting server confirmation.'
+              : 'Confirmation lost. Check the register before submitting again.',
+          );
           return { ...queuedBody, id, offline_queued: true, status: 'Queued' };
         }
         throw error;
       }
     },
+    open() {
+      button?.click();
+    },
     mount() {
       if (button) return;
       button = document.createElement('button');
       button.type = 'button';
+      button.hidden = true;
       button.className = 'offline-status';
       button.setAttribute('aria-label', 'Field synchronization status');
       panel = document.createElement('dialog');
@@ -235,15 +340,17 @@ export function createOfflineField({ toast, refresh }) {
       update();
     },
     sync,
-    async clearAccount() {
+    async clearAccount(keepPending = false) {
       if (!account) return;
-      for (const item of await all(QUEUE))
-        if (item.account === account) await remove(QUEUE, item.id);
-      for (const item of await all(CACHE))
-        if (item.account === account) await remove(CACHE, item.key);
+      const owner = account;
       account = '';
       csrf = '';
       sessionStorage.removeItem('nirman-offline-account');
+      for (const item of await all(QUEUE))
+        if (item.account === owner && (!keepPending || item.state === 'Received'))
+          await remove(QUEUE, item.id);
+      for (const item of await all(CACHE))
+        if (item.account === owner) await remove(CACHE, item.key);
       await update();
     },
     async clearAll() {

@@ -1,0 +1,22 @@
+services:
+  traccar:
+    image: traccar/traccar:6.18.1
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8082:8082"
+      - "5023:5023/tcp"
+    environment:
+      CONFIG_USE_ENVIRONMENT_VARIABLES: "true"
+      DATABASE_REGISTER_UNKNOWN: "false"
+      GT06_PORT: "5023"
+      GT06_DISABLE_COMMANDS: "true"
+      FORWARD_TYPE: json
+      FORWARD_URL: "${NIRMAN_TRACCAR_FORWARD_URL:?Set the registered Nirman tracker URL with format=traccar}"
+      FORWARD_HEADER: "Authorization: Bearer ${NIRMAN_TRACCAR_TOKEN:?Set the Nirman device token}"
+      FORWARD_RETRY_ENABLE: "true"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - traccar-test-data:/opt/traccar/data
+volumes:
+  traccar-test-data:

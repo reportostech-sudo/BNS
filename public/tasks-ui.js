@@ -157,12 +157,13 @@ export async function openTask({
           button = composer.querySelector('button');
         button.disabled = true;
         try {
-          await api('tasks/' + id + '/messages', 'POST', {
+          const saved = await api('tasks/' + id + '/messages', 'POST', {
             body: input.value,
             attachments: await readTaskUploads(composer),
           });
           input.value = '';
           composer.querySelector('input[type=file]').value = '';
+          if (saved.offline_queued) return;
           const updated = await api('tasks/' + id);
           if (thread.isConnected) {
             thread.innerHTML = messagesHtml(updated.messages, user.id);

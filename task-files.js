@@ -5,11 +5,11 @@ const root = new URL('./data/task-files/', import.meta.url);
 const fail = (m) => {
   throw Object.assign(Error(m), { status: 400 });
 };
-export async function saveTaskFiles(input, created = []) {
+export function validateTaskFiles(input) {
   if (input == null) return [];
   if (!Array.isArray(input) || input.length > 5) fail('Attach up to 5 files');
   let total = 0;
-  const files = input.map((f) => {
+  return input.map((f) => {
     if (!f || typeof f.data !== 'string' || !f.data || !/^[A-Za-z0-9+/]*={0,2}$/.test(f.data))
       fail('Invalid task file');
     const bytes = Buffer.from(f.data, 'base64');
@@ -47,6 +47,10 @@ export async function saveTaskFiles(input, created = []) {
       },
     };
   });
+}
+export async function saveTaskFiles(input, created = []) {
+  if (input == null) return [];
+  const files = validateTaskFiles(input);
   await mkdir(root, { recursive: true });
   for (const f of files) {
     created.push(f.meta);

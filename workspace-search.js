@@ -1,4 +1,4 @@
-import { can } from './access.js';
+import { can, canMonitorSiteAdvances, isHeadOfficeAccountant } from './access.js';
 
 const fail = (message) => {
   throw Object.assign(Error(message), { status: 400 });
@@ -109,17 +109,73 @@ const sources = [
     label: 'Expenses',
     table: 'expenses',
     title: 'description',
-    fields: ['description', 'category'],
+    fields: ['description', 'category', 'payment_recipient', 'payment_reference'],
     detail: ['category', 'status'],
     enabled: (user) => can(user, 'view:expenses'),
+  },
+  {
+    type: 'site-advances',
+    label: 'Site advances',
+    table: `(
+      SELECT a.id,a.project_id,a.manager_id,a.reviewer_id,a.disbursement_reference AS title,
+        '' AS description, '' AS payee, 'Disbursement' AS record_kind, u.name AS manager_name
+      FROM site_advances a JOIN users u ON u.id=a.manager_id
+      UNION ALL
+      SELECT c.id,a.project_id,a.manager_id,a.reviewer_id,c.bill_reference,c.description,c.payee,
+        'Expenditure bill',u.name
+      FROM site_advance_claims c JOIN site_advances a ON a.id=c.advance_id
+      JOIN users u ON u.id=a.manager_id
+    )`,
+    title: 'title',
+    fields: ['title', 'description', 'payee', 'manager_name'],
+    detail: ['record_kind', 'payee', 'manager_name'],
+    enabled: (user) =>
+      user.role === 'project_manager' ||
+      canMonitorSiteAdvances(user) ||
+      can(user, 'approve:site_advances'),
   },
 ];
 const escapeLike = (value) => value.replace(/[\\%_]/g, '\\$&');
 const score = (title, query) =>
   title.toLowerCase() === query ? 0 : title.toLowerCase().startsWith(query) ? 1 : 2;
 
+const accountingTypes = ['bills', 'expenses', 'site-advances'];
+function advanceRows(memory) {
+  const advances = new Map(
+    (memory.site_advances || []).map((row) => [
+      row.id,
+      { ...row, manager_name: memory.users?.find((user) => user.id === row.manager_id)?.name },
+    ]),
+  );
+  return [
+    ...Array.from(advances.values(), (advance) => ({
+      ...advance,
+      title: advance.disbursement_reference,
+      record_kind: 'Disbursement',
+    })),
+    ...(memory.site_advance_claims || [])
+      .filter((claim) => advances.has(claim.advance_id))
+      .map((claim) => ({
+        ...advances.get(claim.advance_id),
+        id: claim.id,
+        title: claim.bill_reference,
+        description: claim.description,
+        payee: claim.payee,
+        record_kind: 'Expenditure bill',
+      })),
+  ];
+}
+
 export function createWorkspaceSearch({ pool, memory, labour }) {
-  return async ({ user, scope, q = '', type = 'all', projectId = '', limit = 30 }) => {
+  return async ({
+    user,
+    scope,
+    q = '',
+    type = 'all',
+    projectId = '',
+    limit = 30,
+    includeFilters = false,
+  }) => {
     if (typeof q !== 'string' || q.length > 100) fail('Search must be 100 characters or fewer.');
     q = q.trim();
     limit = Number(limit);
@@ -129,6 +185,7 @@ export function createWorkspaceSearch({ pool, memory, labour }) {
       fail('Unknown search category.');
     if (
       projectId &&
+      projectId !== 'head-office' &&
       pool &&
       !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(projectId)
     )
@@ -139,12 +196,37 @@ export function createWorkspaceSearch({ pool, memory, labour }) {
       results: [],
       has_more: false,
     };
+    if (q.length < 2 || includeFilters) {
+      const projectScope =
+        isHeadOfficeAccountant(user) &&
+        available.some((source) => accountingTypes.includes(source.type))
+          ? null
+          : scope;
+      response.projects = pool
+        ? (
+            await pool.query(
+              'SELECT id,name FROM projects WHERE ($1::uuid[] IS NULL OR id=ANY($1)) ORDER BY name',
+              [projectScope ? [...projectScope] : null],
+            )
+          ).rows
+        : (memory.projects || [])
+            .filter((project) => !projectScope || projectScope.has(project.id))
+            .map(({ id, name }) => ({ id, name }));
+      if (!projectScope && available.some((source) => ['bills', 'expenses'].includes(source.type)))
+        response.projects.push({ id: 'head-office', name: 'Head Office' });
+    }
     if (q.length < 2) return response;
     const results = await Promise.all(
       available
         .filter((source) => type === 'all' || type === source.type)
         .map(async (source) => {
           let rows;
+          const isAdvance = source.type === 'site-advances';
+          const accounting = accountingTypes.includes(source.type);
+          const effectiveScope = accounting && isHeadOfficeAccountant(user) ? null : scope;
+          const matchingProject = accounting && source.type !== 'site-advances';
+          const officeOnly = projectId === 'head-office';
+          if (officeOnly && !matchingProject) return [];
           if (pool) {
             const params = [],
               bind = (value) => '$' + params.push(value);
@@ -152,11 +234,26 @@ export function createWorkspaceSearch({ pool, memory, labour }) {
             const conditions = [];
             if (source.type === 'equipment' && fieldUser(user))
               conditions.push('t.assigned_user_id=' + bind(user.id));
-            else if (scope) conditions.push(project + '=ANY(' + bind([...scope]) + '::uuid[])');
-            if (projectId) conditions.push(project + '=' + bind(projectId));
+            else if (effectiveScope)
+              conditions.push(project + '=ANY(' + bind([...effectiveScope]) + '::uuid[])');
+            if (isAdvance && !canMonitorSiteAdvances(user)) {
+              const actor = bind(user.id);
+              conditions.push(
+                `(t.manager_id=${actor}${can(user, 'approve:site_advances') ? ' OR t.reviewer_id=' + actor : ''})`,
+              );
+            }
+            if (source.type === 'expenses')
+              conditions.push("t.funding_source IS DISTINCT FROM 'site_advance'");
+            if (officeOnly) conditions.push(project + ' IS NULL');
+            else if (projectId) conditions.push(project + '=' + bind(projectId));
             const query = bind('%' + escapeLike(q) + '%');
             const matches = source.fields.map((field) => `t.${field} ILIKE ${query}`);
             if (source.type === 'bills') matches.push(`party.name ILIKE ${query}`);
+            if (accounting)
+              matches.push(
+                `COALESCE(p.name,'Head Office') ILIKE ${query}`,
+                `p.code ILIKE ${query}`,
+              );
             conditions.push('(' + matches.join(' OR ') + ')');
             const details = source.detail.map((field) => 't.' + field).join(',');
             const sql = `SELECT t.id,${project} AS project_id,t.${source.title} AS title,${details},${source.type === 'projects' ? 't.name' : 'p.name'} AS project_name${source.type === 'bills' ? ',party.name AS party_name' : ''}
@@ -167,22 +264,40 @@ export function createWorkspaceSearch({ pool, memory, labour }) {
             const sourceRows =
               source.table === 'labour_workers' && labour
                 ? (await labour.auditData()).labour_workers
-                : memory[source.table];
+                : isAdvance
+                  ? advanceRows(memory)
+                  : memory[source.table];
             rows = (sourceRows || [])
               .filter((row) => {
                 const project = source.type === 'projects' ? row.id : row.project_id;
                 const allowed =
                   source.type === 'equipment' && fieldUser(user)
                     ? row.assigned_user_id === user.id
-                    : !scope || scope.has(project);
+                    : !effectiveScope || effectiveScope.has(project);
+                const advanceAllowed =
+                  !isAdvance ||
+                  canMonitorSiteAdvances(user) ||
+                  row.manager_id === user.id ||
+                  (row.reviewer_id === user.id && can(user, 'approve:site_advances'));
+                const site = accounting
+                  ? memory.projects?.find((item) => item.id === project)
+                  : null;
                 const party =
                   source.type === 'bills'
                     ? memory.parties?.find((party) => party.id === row.party_id)?.name
                     : '';
                 return (
                   allowed &&
-                  (!projectId || project === projectId) &&
-                  [...source.fields.map((field) => row[field]), party].some((value) =>
+                  advanceAllowed &&
+                  (source.type !== 'expenses' || row.funding_source !== 'site_advance') &&
+                  (!projectId || (officeOnly ? project === null : project === projectId)) &&
+                  [
+                    ...source.fields.map((field) => row[field]),
+                    party,
+                    site?.name,
+                    site?.code,
+                    accounting && project === null ? 'Head Office' : '',
+                  ].some((value) =>
                     String(value || '')
                       .toLowerCase()
                       .includes(q.toLowerCase()),
@@ -216,7 +331,9 @@ export function createWorkspaceSearch({ pool, memory, labour }) {
             category: source.label,
             title: row.title,
             project_id: row.project_id,
-            project_name: row.project_name || 'Assigned project',
+            project_name:
+              row.project_name ||
+              (accounting && row.project_id === null ? 'Head Office' : 'Assigned project'),
             detail: [
               row.party_name,
               ...source.detail.map((field) =>

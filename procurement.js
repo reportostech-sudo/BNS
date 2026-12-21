@@ -112,6 +112,13 @@ export async function createProcurement({ pool, memory, siteResources }) {
           return r;
         })
       : memory[kind];
+  async function savedSupplierFields(id, db) {
+    const supplier = (await rows('parties', db)).find(
+      (party) => party.id === id && party.type === 'Supplier',
+    );
+    if (!supplier) fail('Select a valid saved supplier');
+    return { supplier_name: supplier.name, supplier_pan: supplier.pan || '' };
+  }
   async function persist() {
     if (!local) return;
     await mkdir(new URL('./data/', import.meta.url), { recursive: true });
@@ -249,7 +256,7 @@ export async function createProcurement({ pool, memory, siteResources }) {
       (t) => t.request_id && allowed(t.project_id),
     );
     const suppliers =
-      can(user, 'issue:purchase_orders') && cost
+      cost && (can(user, 'issue:purchase_orders') || can(user, 'manage:sourcing'))
         ? (await rows('parties', db))
             .filter((p) => p.type === 'Supplier')
             .map(({ id, name, pan }) => ({ id, name, pan }))
@@ -382,13 +389,28 @@ export async function createProcurement({ pool, memory, siteResources }) {
           );
           return row;
         }
-        if (kind === 'quotations' && method === 'POST') {
+        if (kind === 'quotations' && (method === 'POST' || method === 'PATCH')) {
           if (!can(user, 'manage:sourcing') || !can(user, 'view:resource_costs'))
             fail('Supplier sourcing access denied', 403);
-          const rfq = (await rows('procurement_rfqs', db)).find((row) => row.id === body.rfq_id);
+          const existingQuotes = await rows('procurement_quotations', db);
+          const editing = method === 'PATCH',
+            existing = editing ? existingQuotes.find((quote) => quote.id === id) : null;
+          if (editing && (!existing || !allowed(existing.project_id)))
+            fail('Supplier quotation not found', 404);
+          const previous = existing ? { ...existing } : null,
+            rfqId = previous ? previous.rfq_id : body.rfq_id,
+            rfq = (await rows('procurement_rfqs', db)).find((row) => row.id === rfqId);
           if (!rfq || !allowed(rfq.project_id)) fail('RFQ not found', 404);
           if (!['Open', 'Evaluation'].includes(rfq.status))
-            fail('RFQ is not accepting quotations', 409);
+            fail(
+              editing
+                ? 'This RFQ is closed for quotation edits'
+                : 'RFQ is not accepting quotations',
+              409,
+            );
+          if (previous) body = { ...previous, ...body };
+          if (body.saved_supplier_id)
+            body = { ...body, ...(await savedSupplierFields(body.saved_supplier_id, db)) };
           const request = (await rows('procurement_requests', db)).find(
               (row) => row.id === rfq.request_id,
             ),
@@ -415,10 +437,7 @@ export async function createProcurement({ pool, memory, siteResources }) {
           const totalAmount = Math.round(quantity * unitRate * (1 + taxRate / 100) * 100);
           if (!Number.isSafeInteger(totalAmount))
             fail('Quotation total exceeds the supported range');
-          const row = {
-            id: randomUUID(),
-            project_id: rfq.project_id,
-            rfq_id: rfq.id,
+          const changes = {
             supplier_name: text(body.supplier_name, 'supplier name', 200),
             supplier_pan: optional(body.supplier_pan, 50),
             quotation_reference: text(body.quotation_reference, 'quotation reference', 100),
@@ -431,22 +450,32 @@ export async function createProcurement({ pool, memory, siteResources }) {
               body.technically_compliant === true || body.technically_compliant === 'true',
             commercial_note: optional(body.commercial_note),
             total_amount: totalAmount / 100,
-            created_by: user.id,
-            created_by_name: user.name,
-            created_at: new Date().toISOString(),
           };
-          const existingQuotes = await rows('procurement_quotations', db);
           if (
             existingQuotes.some(
               (quote) =>
                 quote.rfq_id === rfq.id &&
-                (quote.supplier_name.toLowerCase() === row.supplier_name.toLowerCase() ||
+                quote.id !== previous?.id &&
+                (quote.supplier_name.toLowerCase() === changes.supplier_name.toLowerCase() ||
                   quote.quotation_reference.toLowerCase() ===
-                    row.quotation_reference.toLowerCase()),
+                    changes.quotation_reference.toLowerCase()),
             )
           )
             fail('This supplier or quotation reference is already recorded for the RFQ', 409);
-          await insert('procurement_quotations', row, db);
+          const now = new Date().toISOString(),
+            row = previous
+              ? { ...previous, ...changes }
+              : {
+                  id: randomUUID(),
+                  project_id: rfq.project_id,
+                  rfq_id: rfq.id,
+                  ...changes,
+                  created_by: user.id,
+                  created_by_name: user.name,
+                  created_at: now,
+                };
+          if (previous) await update('procurement_quotations', row.id, changes, db);
+          else await insert('procurement_quotations', row, db);
           if (rfq.status === 'Open')
             await update('procurement_rfqs', rfq.id, { status: 'Evaluation' }, db);
           await insert(
@@ -455,11 +484,16 @@ export async function createProcurement({ pool, memory, siteResources }) {
               id: randomUUID(),
               project_id: rfq.project_id,
               rfq_id: rfq.id,
-              action: 'Supplier quotation recorded',
+              action: previous ? 'Supplier quotation updated' : 'Supplier quotation recorded',
               actor_id: user.id,
               actor_name: user.name,
-              snapshot: { ...rfq, status: 'Evaluation', quotation: row },
-              created_at: row.created_at,
+              snapshot: {
+                ...rfq,
+                status: 'Evaluation',
+                quotation: row,
+                ...(previous ? { previous_quotation: previous } : {}),
+              },
+              created_at: now,
             },
             db,
           );
@@ -542,7 +576,7 @@ export async function createProcurement({ pool, memory, siteResources }) {
             if (!can(user, 'approve:sourcing') || !can(user, 'view:resource_costs'))
               fail('Supplier award approval access denied', 403);
             if (rfq.status !== 'Pending Award') fail('RFQ is not awaiting award approval', 409);
-            if (rfq.recommended_by === user.id)
+            if (user.role !== 'director' && rfq.recommended_by === user.id)
               fail('A different authorized user must approve the supplier award', 403);
             const note = optional(body.note, 1000);
             if (body.action === 'reject' && !note) fail('Enter an award rejection reason');
@@ -658,7 +692,7 @@ export async function createProcurement({ pool, memory, siteResources }) {
         if (kind === 'requests' && method === 'PATCH') {
           const row = (await rows('procurement_requests', db)).find((r) => r.id === id);
           if (!row || !allowed(row.project_id)) fail('Request not found', 404);
-          if (row.submitted_by === user.id)
+          if (user.role !== 'director' && row.submitted_by === user.id)
             fail('A different authorized user must review this request', 403);
           const action = body.action;
           let changes;
@@ -682,7 +716,7 @@ export async function createProcurement({ pool, memory, siteResources }) {
             if (!can(user, 'approve:procurement')) fail('Head Office approval access denied', 403);
             if (row.status !== 'Head Office Review')
               fail('Project Manager verification is required before Head Office approval', 409);
-            if (row.verified_by === user.id)
+            if (user.role !== 'director' && row.verified_by === user.id)
               fail('Head Office approval must be completed by a different user', 403);
             const approved = number(body.quantity, 'approved quantity', 0.001),
               note = optional(body.note, 1000);
@@ -721,13 +755,8 @@ export async function createProcurement({ pool, memory, siteResources }) {
         if (kind === 'purchase-orders' && method === 'POST') {
           if (!can(user, 'issue:purchase_orders') || !can(user, 'view:resource_costs'))
             fail('Purchase order access denied', 403);
-          if (body.saved_supplier_id) {
-            const supplier = (await rows('parties', db)).find(
-              (p) => p.id === body.saved_supplier_id && p.type === 'Supplier',
-            );
-            if (!supplier) fail('Select a valid saved supplier');
-            body = { ...body, supplier_name: supplier.name, supplier_pan: supplier.pan || '' };
-          }
+          if (body.saved_supplier_id)
+            body = { ...body, ...(await savedSupplierFields(body.saved_supplier_id, db)) };
           const request = (await rows('procurement_requests', db)).find(
             (r) => r.id === body.request_id,
           );
@@ -748,8 +777,7 @@ export async function createProcurement({ pool, memory, siteResources }) {
                 quote.id === awardedRfq.recommended_quotation_id &&
                 quote.id === body.sourcing_quotation_id,
             );
-            if (!awardedQuote)
-              fail('Create the PO from the independently approved supplier award', 409);
+            if (!awardedQuote) fail('Create the PO from the approved supplier award', 409);
             body = {
               ...body,
               supplier_name: awardedQuote.supplier_name,
