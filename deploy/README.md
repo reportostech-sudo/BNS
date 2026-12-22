@@ -50,7 +50,7 @@ Deploy from the checkout you just pulled.
 sudo bash "$source_dir/deploy/deploy-from-git.sh"
 ```
 
-The script builds from the committed source, tags the image with the commit SHA, and waits for the app's Docker readiness check. It records the image in `production-image.env` after readiness succeeds. If activation fails, it attempts to restore the previous image. This workflow runs from the VPS terminal and uses the Git checkout as its source of releases.
+The script builds from the committed source, tags the image with the commit SHA, and waits for the app's Docker readiness check. If `production-image.env` is missing on the first manual deployment, it saves the image from the running `app` container as the rollback target. It creates or updates `production-image.env` after readiness succeeds. If activation fails, it attempts to restore the previous image.
 
 ```sh
 cd /opt/bns

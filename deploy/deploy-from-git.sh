@@ -14,16 +14,44 @@ if ! flock -n 9; then
   exit 1
 fi
 
-previous=$(cat "$pin")
-if [[ "$previous" != APP_IMAGE=* ]]; then
-  echo 'Expected APP_IMAGE in production-image.env.' >&2
+compose_env=$pin
+if [[ ! -e "$pin" ]]; then
+  compose_env=/dev/null
+fi
+
+compose() {
+  local ref=$1
+  shift
+  APP_IMAGE="$ref" docker compose --env-file "$compose_env" "$@"
+}
+
+configured_image=$(compose "$image" config --images app)
+if [[ "$configured_image" != "$image" ]]; then
+  echo 'The production Compose app must use APP_IMAGE for its image.' >&2
   exit 1
 fi
-previous=${previous#APP_IMAGE=}
-docker image inspect "$previous" >/dev/null
+
+if [[ -e "$pin" ]]; then
+  previous=$(cat "$pin")
+  if [[ "$previous" != APP_IMAGE=* ]]; then
+    echo 'Expected APP_IMAGE in production-image.env.' >&2
+    exit 1
+  fi
+  previous=${previous#APP_IMAGE=}
+  docker image inspect "$previous" >/dev/null
+else
+  container=$(compose "$image" ps --status running -q app)
+  if [[ -z "$container" || "$container" == *$'\n'* ]]; then
+    echo 'Without production-image.env, expected one running app in the production Compose project.' >&2
+    exit 1
+  fi
+  previous_id=$(docker inspect --type container --format '{{.Image}}' "$container")
+  previous="bns-local:rollback-${previous_id#sha256:}"
+  docker image tag "$previous_id" "$previous"
+fi
 
 activate() {
-  APP_IMAGE="$1" docker compose --env-file "$pin" up -d --no-deps --no-build \
+  compose "$1" up -d --no-deps --no-build \
     --pull never --wait --wait-timeout 180 app
 }
 
