@@ -1175,7 +1175,7 @@ test('purchase order detail matches the document layout and keeps its actions vi
   await expect(orderRow.getByText('Professional Steel Suppliers', { exact: true })).toBeVisible();
   await expect(orderRow.getByText('Reinforcement steel Fe500', { exact: true })).toBeVisible();
   await expect(orderRow.getByText('NPR 6,32,800', { exact: true })).toBeVisible();
-  await page.locator('[data-view-po]').first().click();
+  await orderRow.getByRole('button', { name: 'View PO', exact: true }).click();
   const modal = page.locator('.purchase-order-modal');
   await expect(modal).toBeVisible();
   await expect(modal.locator('.po-letterhead h3')).toBeVisible();
