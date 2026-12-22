@@ -42,7 +42,11 @@ jobs:
         env:
           TEST_DATABASE_URL: postgresql://nirman_ci:disposable-ci-password@127.0.0.1:5432/nirman_ci
       - run: npx playwright install --with-deps chromium
-      - run: npm run test:browser
+      - name: Run browser tests with a fresh fixture for each viewport
+        run: |
+          for viewport in desktop mobile small-phone tablet; do
+            npm run test:browser -- --project="$viewport"
+          done
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

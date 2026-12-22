@@ -34,6 +34,18 @@ async function openProjectSection(page, section) {
   }
 }
 
+async function searchMachineRegister(page, query) {
+  const register = page
+    .locator('.card')
+    .filter({ has: page.getByRole('heading', { name: 'Machine register', exact: true }) });
+  const searchToggle = register.getByText('Search, filter & export', { exact: true });
+  const search = register.getByRole('searchbox', { name: 'Search this table' });
+  await expect(searchToggle).toBeVisible();
+  if (!(await search.isVisible())) await searchToggle.click();
+  await search.fill(query);
+  return register;
+}
+
 test('Procurement navigation opens the overview, PO register, and receipt register separately', async ({
   page,
 }) => {
@@ -662,7 +674,11 @@ test('director approves equipment requests and uploads a required receipt for th
   }
 
   await navigate(page, 'Equipment');
-  await page.getByRole('button', { name: machine.name, exact: true }).click();
+  async function openMachine() {
+    const register = await searchMachineRegister(page, machine.name);
+    await register.getByRole('button', { name: machine.name, exact: true }).click();
+  }
+  await openMachine();
   await page.getByRole('tab', { name: 'Fuel', exact: true }).click();
   await page.getByRole('button', { name: 'Record refill', exact: true }).click();
   const form = page.locator('#fuel-fulfil-form');
@@ -717,7 +733,7 @@ test('director approves equipment requests and uploads a required receipt for th
   );
   expect(completed.ok(), await completed.text()).toBeTruthy();
   await page.reload();
-  await page.getByRole('button', { name: machine.name, exact: true }).click();
+  await openMachine();
   await page.getByRole('tab', { name: 'Maintenance', exact: true }).click();
   const repair = page.locator('.maintenance-record');
   await expect(repair.getByText('Completed', { exact: true })).toBeVisible();
@@ -829,7 +845,8 @@ test('Head Office vehicles can be registered, logged, equipped with GPS and tran
   await form.getByLabel('Asset / registration no.').fill('OFF-' + suffix);
   await form.getByRole('button', { name: 'Register equipment', exact: true }).click();
   await expect(form).toBeHidden();
-  const officeRow = page
+  const register = await searchMachineRegister(page, name + ' Motorcycle / bike');
+  const officeRow = register
     .getByRole('row')
     .filter({ has: page.getByRole('button', { name, exact: true }) });
   await expect(officeRow.getByText('Head Office', { exact: true })).toBeVisible();
@@ -837,15 +854,8 @@ test('Head Office vehicles can be registered, logged, equipped with GPS and tran
     'display',
     'block',
   );
-  const register = page
-    .locator('.card')
-    .filter({ has: page.getByRole('heading', { name: 'Machine register', exact: true }) });
-  await register.getByText('Search, filter & export', { exact: true }).click();
-  const search = register.getByRole('searchbox', { name: 'Search this table' });
-  await search.fill(name + ' Motorcycle / bike');
   await expect(officeRow).toBeVisible();
   await expect(register.locator('tbody tr:visible')).toHaveCount(1);
-  await search.clear();
   const machine = (await getResources()).equipment.find((row) => row.name === name);
   expect(machine.project_id).toBeNull();
 
@@ -886,7 +896,8 @@ test('Head Office vehicles can be registered, logged, equipped with GPS and tran
   ).toBeVisible();
 
   await navigate(page, 'Equipment');
-  await page.getByRole('button', { name, exact: true }).click();
+  await searchMachineRegister(page, name);
+  await officeRow.getByRole('button', { name, exact: true }).click();
   await page.getByRole('button', { name: 'Transfer', exact: true }).click();
   form = page.locator('#equipment-transfer-form');
   await form.getByLabel('Destination location').selectOption(destination.id);
