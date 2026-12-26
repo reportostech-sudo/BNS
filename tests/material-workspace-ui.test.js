@@ -4,6 +4,7 @@ import {
   procurementView,
   storeRequestsView,
   sourcingHistoryView,
+  materialRequestWorkflow,
 } from '../public/procurement-ui.js';
 import { selectMaterialSection, siteResourcesView } from '../public/site-resources-ui.js';
 const records = {
@@ -128,7 +129,7 @@ test('material workspace exposes procurement steps only to permitted users', () 
     html,
     /data-material-tab="requests"|data-material-tab="orders"|data-material-tab="receipts"|data-material-tab="transfers"/,
   );
-  assert.match(html, /physical returns/);
+  assert.match(html, /Record use & returns/);
 });
 
 test('material workspace exposes controlled physical counts only to assigned permissions', () => {
@@ -168,7 +169,7 @@ test('requests with a PO show receiving next steps and hide direct stock issue',
   assert.doesNotMatch(html, /data-issue-demand|data-make-po/);
   assert.match(html, /data-view-po="po"/);
   assert.match(html, /data-receive-po="po"/);
-  assert.match(html, /Awaiting delivery/);
+  assert.match(html, /Awaiting supplier delivery/);
   html = procurementView({
     records: { ...common, can_receive: false },
     projects: [],
@@ -187,15 +188,41 @@ test('requests with a PO show receiving next steps and hide direct stock issue',
   assert.doesNotMatch(html, /data-issue-demand/);
   assert.match(html, /data-make-po/);
   html = procurementView({
-    records: { ...common, purchase_orders: [{ ...common.purchase_orders[0], status: 'Closed' }] },
+    records: {
+      ...common,
+      purchase_orders: [{ ...common.purchase_orders[0], status: 'Closed' }],
+      goods_receipts: [{ purchase_order_id: 'po', accepted_quantity: 50 }],
+    },
     projects: [],
     materials: [],
     user: {},
     section: 'Material requests',
   });
   assert.doesNotMatch(html, /data-issue-demand|data-receive-po/);
-  assert.match(html, /Delivery received · ready for stock issue/);
+  assert.match(html, /Delivery completed/);
+  assert.match(html, /Closed requests/);
   assert.match(html, /data-view-po="po"/);
+});
+
+test('partial deliveries stay pending and cancelled balances close without implying a stock issue', () => {
+  const request = { id: 'r', status: 'Approved', quantity: 50, unit: 'bags' };
+  const order = { id: 'po', request_id: 'r', status: 'Issued', quantity: 50 };
+  const receipt = { purchase_order_id: 'po', accepted_quantity: 20 };
+  const partial = materialRequestWorkflow(request, {
+    purchase_orders: [order],
+    goods_receipts: [receipt],
+  });
+  assert.equal(partial.open, true);
+  assert.equal(partial.step, 4);
+  assert.match(partial.next[2], /20 bags accepted · 30 bags still due/);
+  const closed = materialRequestWorkflow(request, {
+    purchase_orders: [{ ...order, status: 'Closed', cancelled_quantity: 30 }],
+    goods_receipts: [receipt],
+  });
+  assert.equal(closed.open, false);
+  assert.equal(closed.next[0], 'Delivery closed with balance cancelled');
+  assert.match(closed.stages[4][1], /20 bags accepted · 30 bags cancelled/);
+  assert.equal(closed.stages[5][1], 'Tracked in Stock issue');
 });
 
 test('store request register separates requester and storekeeper controls and escapes handover details', () => {

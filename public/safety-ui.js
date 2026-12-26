@@ -1,3 +1,4 @@
+import { canReviewSubmission } from './review-access.js';
 import { readFieldFiles } from './field-drafts.js?v=machineretry1';
 const e = (v) =>
   String(v ?? '').replace(
@@ -69,8 +70,7 @@ export async function loadSafety(ctx) {
     const detail = (r) => {
       const review =
           data.can_review &&
-          r.requested_by !== user.id &&
-          r.updated_by !== user.id &&
+          canReviewSubmission(user, r.requested_by, r.updated_by) &&
           r.status === 'Ready for closure',
         correct = data.can_submit && ['Open', 'Action required'].includes(r.status);
       modal(

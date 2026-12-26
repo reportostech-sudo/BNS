@@ -1,3 +1,4 @@
+import { canReviewSubmission } from './public/review-access.js';
 import { randomUUID } from 'node:crypto';
 import { can } from './access.js';
 import { nextMaterialRequestNumber } from './material-request-number.js';
@@ -36,6 +37,15 @@ export async function storeRequestAction({ id, body, user, allowed, rows, insert
     const date = day(body.request_date),
       required = day(body.required_date);
     if (required < date) fail('Required date cannot precede request date');
+    const stageId = body.milestone_id;
+    const stage =
+      stageId && stageId !== 'general'
+        ? (await rows('project_milestones', db)).find(
+            (m) => m.id === stageId && m.project_id === material.project_id,
+          )
+        : null;
+    if (stageId && stageId !== 'general' && !stage)
+      fail('Choose a work stage from the stock item’s project');
     const units = materialUnits(body.quantity);
     if (!units) fail('Enter a positive quantity');
     const project = (await rows('projects', db)).find((p) => p.id === material.project_id),
@@ -49,6 +59,8 @@ export async function storeRequestAction({ id, body, user, allowed, rows, insert
       id: randomUUID(),
       project_id: material.project_id,
       material_id: material.id,
+      milestone_id: stage?.id || null,
+      stage_title: stage?.title || (stageId === 'general' ? 'General site work' : ''),
       request_no,
       request_date: date,
       required_date: required,
@@ -92,7 +104,7 @@ export async function storeRequestAction({ id, body, user, allowed, rows, insert
   }
   if (body.action !== 'issue') fail('Choose a valid store request action');
   if (!canIssueStore(user)) fail('Storekeeper issue permission required', 403);
-  if (user.role !== 'director' && user.id === request.requested_by)
+  if (user.role !== 'director' && !canReviewSubmission(user, request.requested_by))
     fail('A different storekeeper must issue the requested material', 403);
   if (db) await db.query('SELECT id FROM materials WHERE id=$1 FOR UPDATE', [request.material_id]);
   const material = (await rows('materials', db)).find(

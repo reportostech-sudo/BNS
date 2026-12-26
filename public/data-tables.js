@@ -120,7 +120,7 @@ export function revealTableRow(row) {
 export function prepareMobileTables(root) {
   root
     .querySelectorAll(
-      '.table-wrap > table:not(.mobile-record-table,.equipment-mobile-cards,.project-list-table)',
+      '.table-wrap > table:not(.mobile-record-table,.accounts-record-table,.equipment-mobile-cards,.project-list-table)',
     )
     .forEach((table) => {
       if (documentTable(table)) return;
@@ -129,7 +129,9 @@ export function prepareMobileTables(root) {
       const headings = [...header.rows[0].cells];
       if (!headings.length || headings.some((cell) => cell.colSpan !== 1)) return;
 
-      table.classList.add('mobile-record-table');
+      table.classList.add(
+        table.closest('#accounts-records') ? 'accounts-record-table' : 'mobile-record-table',
+      );
       table.setAttribute('role', 'table');
       header.setAttribute('role', 'rowgroup');
       header.rows[0].setAttribute('role', 'row');

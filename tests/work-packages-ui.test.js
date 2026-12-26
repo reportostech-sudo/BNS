@@ -7,7 +7,6 @@ const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8'
 test('work packages show linked BOQ quantities and unallocated records without exposing other projects', () => {
   const ctx = {
     formatQuantity,
-    packageProgressSummary: () => '',
     data: {
       tasks: [
         { id: 't', project_id: 'p', title: 'Foundation task', status: 'To do' },
@@ -18,7 +17,10 @@ test('work packages show linked BOQ quantities and unallocated records without e
     resourceData: {},
     procurementData: {},
     workPackageData: {
-      packages: [{ id: 'c', project_id: 'p', code: '01', name: 'Foundation' }],
+      packages: [
+        { id: 'c', project_id: 'p', code: '01', name: 'Foundation' },
+        { id: 'd', project_id: 'p', code: '02', name: 'OTHER STAGE' },
+      ],
       links: [],
       can_allocate: false,
     },
@@ -52,11 +54,11 @@ test('work packages show linked BOQ quantities and unallocated records without e
     ),
     ctx,
   );
-  const html = ctx.workPackagesHtml('p');
+  const html = ctx.workPackagesHtml('p', new Set(['c']));
   assert.match(html, /50.0%/);
   assert.match(html, /Foundation task/);
   assert.match(html, /Unallocated site records · 1/);
-  assert.doesNotMatch(html, /OTHER SECRET|PRIVATE EXPENSE/);
+  assert.doesNotMatch(html, /OTHER SECRET|PRIVATE EXPENSE|OTHER STAGE/);
 });
 test('attention displays the scoped server summary and filters inaccessible targets', () => {
   const ctx = {

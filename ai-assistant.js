@@ -158,6 +158,7 @@ export async function createAiAssistant({ pool, memory, fetchImpl = fetch, ephem
     try {
       const r = await fetchImpl(settings.base_url + '/chat/completions', {
         method: 'POST',
+        redirect: 'error',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({
@@ -367,6 +368,7 @@ export async function createAiAssistant({ pool, memory, fetchImpl = fetch, ephem
     try {
       const r = await fetchImpl(settings.base_url + '/chat/completions', {
         method: 'POST',
+        redirect: 'error',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({

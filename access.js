@@ -1,3 +1,5 @@
+import { canReviewOwnSubmissions, ownSubmissionPermission } from './public/review-access.js';
+
 export const roles = [
   'director',
   'project_manager',
@@ -10,6 +12,7 @@ export const roles = [
   'equipment_operator',
 ];
 export const permissionLabels = {
+  [ownSubmissionPermission]: 'Verify and approve own submissions',
   'view:correspondence': 'View project RFIs, submittals and their attachments',
   'create:correspondence': 'Prepare and submit project RFIs and submittals',
   'review:correspondence': 'Independently answer and review RFIs and submittals',
@@ -50,6 +53,7 @@ export const permissionLabels = {
   'approve:measurements': 'Approve or reject measured work',
   'manage:subcontract_workers': 'Register and release subcontract workers',
   'record:subcontract_attendance': 'Record subcontract worker attendance and site activity',
+  'verify:subcontract_attendance': 'Verify subcontract worker attendance and work performed',
   'link:subcontract_materials': 'Link company material issues and recoveries to subcontracts',
   'prepare:client_certificates': 'Prepare client interim payment certificates from approved work',
   'approve:client_certificates': 'Independently approve or reject client payment certificates',
@@ -78,6 +82,7 @@ export const permissionLabels = {
   'manage:accounting_adjustments': 'Prepare and post purchase or sales credit/debit notes',
   'create:projects': 'Create projects',
   'create:daily_reports': 'Submit daily progress reports',
+  'verify:site_reports': 'Verify and submit generated daily site reports for approval',
   'approve:daily_reports': 'Approve / reject daily reports',
   'create:staff': 'Add staff members',
   'create:attendance': 'Record labour attendance',
@@ -98,7 +103,7 @@ export const permissionLabels = {
   'create:tasks': 'Create and update tasks',
 };
 export const roleDefaults = {
-  director: Object.keys(permissionLabels),
+  director: Object.keys(permissionLabels).filter((key) => key !== ownSubmissionPermission),
   project_manager: [
     'view:correspondence',
     'create:correspondence',
@@ -127,6 +132,7 @@ export const roleDefaults = {
     'approve:measurements',
     'manage:subcontract_workers',
     'record:subcontract_attendance',
+    'verify:subcontract_attendance',
     'link:subcontract_materials',
     'prepare:client_certificates',
     'view:resource_costs',
@@ -139,6 +145,7 @@ export const roleDefaults = {
     'manage:parties',
     'create:bills',
     'create:daily_reports',
+    'verify:site_reports',
     'approve:daily_reports',
     'create:attendance',
     'create:materials',
@@ -155,6 +162,7 @@ export const roleDefaults = {
     'comment:tasks',
   ],
   site_supervisor: [
+    'verify:site_reports',
     'view:correspondence',
     'create:correspondence',
     'view:documents',
@@ -267,7 +275,9 @@ export const headOfficeAccountantDefaults = [...roleDefaults.accountant, 'approv
 
 export function effectivePermissions(user) {
   return user.role === 'director'
-    ? roleDefaults.director
+    ? canReviewOwnSubmissions(user)
+      ? [...roleDefaults.director, ownSubmissionPermission]
+      : roleDefaults.director
     : Array.isArray(user.permissions)
       ? user.permissions
       : isHeadOfficeAccountant(user)

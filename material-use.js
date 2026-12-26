@@ -1,3 +1,4 @@
+import { canReviewSubmission } from './public/review-access.js';
 import { randomUUID } from 'node:crypto';
 import { can } from './access.js';
 import { submissionReference } from './submission-reference.js';
@@ -167,7 +168,7 @@ export function createMaterialUse({ pool, memory }) {
             can_review:
               e.status === 'Pending' &&
               can(user, 'manage:material_use') &&
-              e.created_by !== user.id,
+              canReviewSubmission(user, e.created_by),
             can_reverse:
               can(user, 'manage:material_use') && ['Recorded', 'Approved'].includes(e.status),
             can_cancel: e.status === 'Pending' && e.created_by === user.id,
@@ -344,7 +345,7 @@ export function createMaterialUse({ pool, memory }) {
           if (['approve', 'reject'].includes(body.action)) {
             if (event.status !== 'Pending')
               fail('Only pending material use records can be reviewed', 409);
-            if (event.created_by === user.id)
+            if (!canReviewSubmission(user, event.created_by))
               fail('Another authorised user must review this material use record', 403);
             status = body.action === 'approve' ? 'Approved' : 'Rejected';
           } else if (body.action === 'reverse') {

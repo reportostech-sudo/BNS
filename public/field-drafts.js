@@ -32,6 +32,10 @@ const fields = new Set([
   'maintenance_type',
   'urgency',
   'issue',
+  'incident_type',
+  'incident_date',
+  'incident_location',
+  'filing_deadline',
   'project_id',
   'equipment_id',
   'worker_id',
@@ -249,7 +253,12 @@ export function installFieldDrafts({ root, user, storage = localStorage }) {
         if (state?.submitting && state.account === user()?.id && endpoint[state.kind].test(path)) {
           const key = keyFor(form, state.kind);
           let submission_id;
-          if (['daily-report', 'machine-log'].includes(state.kind)) {
+          if (
+            ['daily-report', 'machine-log'].includes(state.kind) ||
+            (state.kind === 'maintenance' &&
+              method === 'POST' &&
+              ['Accident', 'Damage'].includes(form.elements.incident_type?.value))
+          ) {
             submission_id =
               read(key)?.submission_id || state.references.get(key) || newSubmissionId();
             state.references.set(key, submission_id);

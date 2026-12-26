@@ -1,3 +1,4 @@
+import { canReviewSubmission } from './public/review-access.js';
 import { createTreasury, lockTreasury, treasuryTables } from './treasury.js';
 import { reviewEquipmentExpense } from './equipment-expense-review.js';
 import { randomUUID } from 'node:crypto';
@@ -1326,7 +1327,7 @@ export async function createCommerce({ pool, memory }) {
           if (!note) fail('Accounting adjustment not found', 404);
           if (note.status !== 'Draft' || body.status !== 'Posted')
             fail('Only draft adjustments can be posted', 409);
-          if (note.created_by === user.id)
+          if (!canReviewSubmission(user, note.created_by))
             fail('A different authorized user must post this adjustment', 403);
           await assertOpenPeriod(note.note_date, db);
           const net = cents(note.net_amount),
@@ -1708,7 +1709,7 @@ export async function createCommerce({ pool, memory }) {
             await treasury.assertVoucherChange(voucher, body.status === 'Voided', db);
           if (body.status === 'Posted') {
             if (voucher.status !== 'Draft') fail('Only draft journals can be posted', 409);
-            if (voucher.created_by === user.id)
+            if (!canReviewSubmission(user, voucher.created_by))
               fail('A different authorized user must post this journal voucher', 403);
             const lines = (await rows('journal_lines', db)).filter(
                 (line) => line.voucher_id === voucher.id,

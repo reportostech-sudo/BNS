@@ -64,6 +64,7 @@ test('daily report AI drafts are scoped, structured and audited without financia
   const service = await createAiAssistant({
     memory,
     fetchImpl: async (_url, options) => {
+      assert.equal(options.redirect, 'error');
       request = JSON.parse(options.body);
       return ok();
     },
@@ -138,6 +139,7 @@ test('project chat is read-only, project-scoped and excludes financial values', 
     memory,
     ephemeral: true,
     fetchImpl: async (_url, options) => {
+      assert.equal(options.redirect, 'error');
       request = JSON.parse(options.body);
       return new Response(
         JSON.stringify({

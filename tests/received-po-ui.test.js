@@ -124,7 +124,7 @@ test('Accounts includes the controlled day-to-day expense register', () => {
   assert.match(html, /Record expense/);
   assert.match(html, /Site stationery/);
   assert.match(html, /data-day-expense-review="expense-1:Approved"/);
-  assert.match(html, /Awaiting independent review/);
+  assert.match(html, /Awaiting review/);
   assert.doesNotMatch(html, /independent approval or rejection → accounting reconciliation/);
   selectAccountSection('Overview');
 });

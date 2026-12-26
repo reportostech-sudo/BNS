@@ -3,12 +3,16 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { formatQuantity } from '../public/ui-utils.js';
+import { projectOpeningSummary } from '../public/project-opening-ui.js';
+import { siteResourcesView } from '../public/site-resources-ui.js';
 const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8')
   .split('function openProjectWorkspace(')[1]
   .split('\nfunction setupExpenseMilestone(')[0];
 function render(section, permissions = [], from = '', to = '') {
   let html = '';
   const host = {
+    querySelector: () => null,
+    querySelectorAll: () => [],
     set innerHTML(value) {
       html = value;
     },
@@ -76,6 +80,7 @@ function render(section, permissions = [], from = '', to = '') {
   );
   const ctx = {
     formatQuantity,
+    projectOpeningSummary,
     today: () => '2026-10-28',
     safetyData: { records: [] },
     qualityData: { records: [] },
@@ -83,12 +88,17 @@ function render(section, permissions = [], from = '', to = '') {
     projectStageSummaryHtml: () => '<section>Stage summary</section>',
     workPackageData: { packages: [], links: [], can_allocate: true },
     controlsData: { boq_items: [], measurements: [] },
-    workPackagesHtml: () => '<div>Work packages fixture</div>',
+    projectTimelineHtml: () => '<div>Timeline fixture</div>',
+    bindProjectTimeline: () => {},
     bindWorkPackages() {},
     bindWorkerDetails() {},
     branding: { company_name: 'Test company' },
     page: 'Projects',
     projectDashboardState: null,
+    projectMaterialSections: new Map(),
+    siteResourcesView,
+    bindSiteResources() {},
+    api() {},
     projectListOnly: false,
     search: '',
     filter: '',
@@ -98,7 +108,7 @@ function render(section, permissions = [], from = '', to = '') {
     location: { hash: '#project/one' },
     history: { pushState() {}, replaceState() {} },
     resourceData: {
-      materials: [],
+      materials: data.materials,
       material_transactions: [],
       equipment: [],
       equipment_logs: [],
@@ -178,6 +188,7 @@ test('project workspace displays related records and excludes other projects', (
   assert(render('Progress & reports').includes('10 percentage points behind'));
   assert(render('Equipment').includes('EQ1'));
   assert(render('Labour', ['view:labour']).includes('Working'));
+  assert(render('Materials').includes('Target Record'));
 });
 test('project workspace respects independent contract, expense and wage permissions', () => {
   const hidden = render('Overview');
@@ -212,7 +223,13 @@ test('project worker names link to individual worker details', () => {
   assert.match(render('Labour', ['view:labour']), /data-worker-detail="record"/);
 });
 
-test('project navigation includes work packages', () => {
-  assert.match(render('Work packages'), /Work packages fixture/);
-  assert.match(render('Overview'), /data-project-section="Work packages"/);
+test('legacy work package links open Timeline and work packages have no project tab', () => {
+  assert.match(render('Work packages'), /Timeline fixture/);
+  const html = render('Overview');
+  const buttons = [...html.matchAll(/data-project-section="([^"]+)"/g)].map((match) => match[1]);
+  const options = [...html.matchAll(/<option value="([^"]+)"/g)].map((match) => match[1]);
+  for (const sections of [buttons, options]) {
+    assert.notEqual(sections.indexOf('Timeline'), -1);
+    assert.equal(sections.indexOf('Work packages'), -1);
+  }
 });

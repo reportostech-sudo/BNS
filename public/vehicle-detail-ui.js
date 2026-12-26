@@ -50,6 +50,7 @@ export function mountVehicleDetail({
   refresh,
   openEquipment,
   openWorkBilling,
+  openInsuranceClaims,
   mapLink,
   trackerHealth,
   gpsIndicators,
@@ -74,6 +75,7 @@ export function mountVehicleDetail({
     <div class="page-heading vehicle-detail-heading"><div><h1>${e(vehicle.name)}</h1><p class="sub">${e(vehicle.registration)} · ${e(vehicle.project_name || 'Unassigned')}</p></div>
     <div class="actions"><button type="button" class="btn secondary" data-detail-refresh>Refresh now</button>
     ${openWorkBilling ? '<button type="button" class="btn secondary" data-open-work-billing>Work billing</button>' : ''}
+    ${openInsuranceClaims ? '<button type="button" class="btn secondary" data-open-insurance-claims>Insurance claims</button>' : ''}
     ${manage ? '<button type="button" class="btn secondary" data-detail-manage>Manage device</button>' : ''}</div></div>
     <p id="gps-refresh-status" class="accounts-note" role="status" hidden></p>
     <nav class="vehicle-detail-nav" aria-label="Vehicle details">
@@ -555,6 +557,9 @@ export function mountVehicleDetail({
     load();
   };
   root.querySelector('[data-open-work-billing]')?.addEventListener('click', openWorkBilling);
+  root
+    .querySelector('[data-open-insurance-claims]')
+    ?.addEventListener('click', openInsuranceClaims);
   const buttons = root.querySelectorAll('[data-vehicle-view]');
   buttons.forEach((button) => {
     button.onclick = () => {

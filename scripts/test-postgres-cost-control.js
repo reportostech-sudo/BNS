@@ -2094,8 +2094,12 @@ try {
     'not-a-login-hash',
     storeRequester.role,
   ]);
+  const storeStage = await timelineCall({
+    body: { ...milestoneBody, title: 'Store stock work stage', cost_code_id: '' },
+  });
   const storeInput = {
     material_id: material.id,
+    milestone_id: storeStage.id,
     request_date: '2026-10-31',
     required_date: '2026-11-02',
     quantity: 10,
@@ -2144,6 +2148,8 @@ try {
     await pool.query('SELECT * FROM store_issue_requests WHERE id=$1', [storeRequest.id])
   ).rows[0];
   assert.equal(persistedStore.status, 'Partially issued');
+  assert.equal(persistedStore.milestone_id, storeStage.id);
+  assert.equal(persistedStore.stage_title, storeStage.title);
   const storeMovement = (
     await pool.query('SELECT * FROM material_transactions WHERE store_request_id=$1', [
       storeRequest.id,
@@ -2170,6 +2176,14 @@ try {
     ),
     (e) => e.status === 409,
   );
+  await pool.query('DELETE FROM project_milestones WHERE id=$1', [storeStage.id]);
+  const {
+    rows: [archivedStore],
+  } = await pool.query('SELECT milestone_id, stage_title FROM store_issue_requests WHERE id=$1', [
+    storeRequest.id,
+  ]);
+  assert.equal(archivedStore.milestone_id, null);
+  assert.equal(archivedStore.stage_title, storeStage.title);
   console.log(
     'PostgreSQL store requests passed: role separation, scoped stock, partial handover, concurrent issue guard, cancellation and custody persistence.',
   );

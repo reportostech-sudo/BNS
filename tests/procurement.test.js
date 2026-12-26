@@ -922,8 +922,23 @@ test('partial PO delivery can remain pending or close with cancelled balance and
 });
 
 test('site work stock requests require storekeeper handover, track partial issues and retain custody history', async () => {
+  const projects = (await req('data')).data.projects;
+  const otherProject = projects.find((entry) => entry.id !== project.id);
+  const stageInput = {
+    title: 'Foundation reinforcement',
+    start_date: '2026-10-30',
+    end_date: '2026-11-08',
+    progress: 0,
+    weight: 1,
+    planned_cost: 0,
+  };
+  const stage = await req('timeline', 'POST', { ...stageInput, project_id: project.id });
+  const otherStage = await req('timeline', 'POST', { ...stageInput, project_id: otherProject.id });
+  assert.equal(stage.status, 201);
+  assert.equal(otherStage.status, 201);
   const input = {
     material_id: material.id,
+    milestone_id: stage.data.id,
     request_date: '2026-10-31',
     required_date: '2026-11-02',
     quantity: 10,
@@ -931,9 +946,29 @@ test('site work stock requests require storekeeper handover, track partial issue
     recipient: 'Foundation crew',
   };
   assert.equal((await req('procurement/store-requests', 'POST', input, storekeeper)).status, 403);
+  assert.equal(
+    (
+      await req(
+        'procurement/store-requests',
+        'POST',
+        {
+          ...input,
+          milestone_id: otherStage.data.id,
+        },
+        manager,
+      )
+    ).status,
+    400,
+  );
+  assert(
+    !(await req('procurement', 'GET', null, manager)).data.store_stages.some(
+      (row) => row.id === otherStage.data.id,
+    ),
+  );
   const made = await req('procurement/store-requests', 'POST', input, manager);
   assert.equal(made.status, 201);
   assert.match(made.data.request_no, /^SR-/);
+  assert.equal(made.data.stage_title, stageInput.title);
   const issue = {
     action: 'issue',
     quantity: 6,
@@ -953,6 +988,7 @@ test('site work stock requests require storekeeper handover, track partial issue
   );
   assert.equal(issued.status, 200);
   assert.equal(issued.data.request.status, 'Partially issued');
+  assert.equal(issued.data.request.milestone_id, stage.data.id);
   assert.equal(issued.data.movement.store_request_id, made.data.id);
   assert.equal(issued.data.movement.party, 'Foundation crew');
   assert.equal(issued.data.movement.custody_tracked, true);
@@ -1006,7 +1042,13 @@ test('site work stock requests require storekeeper handover, track partial issue
   const custody = (await req('projects/' + project.id + '/material-use', 'GET', null, manager))
     .data;
   assert(custody.issues.some((i) => i.reference === 'STORE-WORK-6'));
-  const cancelled = await req('procurement/store-requests', 'POST', input, supervisor);
+  const cancelled = await req(
+    'procurement/store-requests',
+    'POST',
+    { ...input, milestone_id: undefined },
+    supervisor,
+  );
+  assert.equal(cancelled.data.milestone_id, null);
   assert.equal(
     (
       await req(
@@ -1281,4 +1323,77 @@ test('purchase-to-payment reconciles rejected goods, cancelled balance, invoice 
     resources.material_transactions.filter((row) => row.reference === 'GRN:E2E-GRN-001').length,
     1,
   );
+});
+
+test('a user granted self-approval can verify and approve their own procurement request in sequence', async () => {
+  const input = {
+    name: 'Combined procurement reviewer',
+    email: 'combined-reviewer@procurement.test',
+    password: 'Test-procurement-password-123!',
+    role: 'project_manager',
+    project_ids: [project.id],
+    permissions: ['create:procurement', 'verify:procurement', 'approve:procurement'],
+  };
+  const created = await req('users', 'POST', input);
+  assert.equal(created.status, 201);
+  const { cookie } = await req(
+    'login',
+    'POST',
+    { email: input.email, password: input.password },
+    null,
+  );
+  const made = await req(
+    'procurement/requests',
+    'POST',
+    {
+      project_id: project.id,
+      request_date: '2030-01-02',
+      required_date: '2030-01-03',
+      item_description: 'Self reviewed supplies',
+      unit: 'piece',
+      quantity: 2,
+      purpose: 'Site work',
+    },
+    cookie,
+  );
+  assert.equal(made.status, 201);
+  const url = 'procurement/requests/' + made.data.id;
+  const verify = { action: 'verify', quantity: 2 };
+  const approve = { action: 'approve', quantity: 2 };
+  assert.equal((await req(url, 'PATCH', verify, cookie)).status, 403);
+  const user = 'users/' + created.data.id;
+  assert.equal(
+    (
+      await req(user, 'PATCH', {
+        ...input,
+        permissions: [...input.permissions, 'approve:own_submissions'],
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (await req(url, 'PATCH', approve, cookie)).status,
+    409,
+    'verification step is still required',
+  );
+  assert.equal((await req(url, 'PATCH', verify, cookie)).status, 200);
+  assert.equal((await req(user, 'PATCH', input)).status, 200);
+  assert.equal(
+    (await req(url, 'PATCH', approve, cookie)).status,
+    403,
+    'revocation takes effect before the next decision',
+  );
+  assert.equal(
+    (
+      await req(user, 'PATCH', {
+        ...input,
+        permissions: [...input.permissions, 'approve:own_submissions'],
+      })
+    ).status,
+    200,
+  );
+  const result = await req(url, 'PATCH', approve, cookie);
+  assert.equal(result.status, 200);
+  assert.equal(result.data.verified_by, created.data.id);
+  assert.equal(result.data.reviewed_by, created.data.id);
 });

@@ -1,7 +1,6 @@
-import PDFDocument from 'pdfkit';
 import ExcelJS from 'exceljs';
-import { readReportMedia } from './report-media.js';
-import { formatQuantity } from './public/ui-utils.js';
+import { dailySiteReportPdf } from './daily-site-report-pdf.js';
+import { siteReportTables } from './public/daily-site-report-format.js';
 
 const text = (value) => String(value ?? '');
 const day = (value) => text(value).slice(0, 10);
@@ -11,167 +10,139 @@ const safeName = (value) =>
     .replace(/^-|-$/g, '')
     .slice(0, 80) || 'site-report';
 
-async function pdf(report, company) {
-  return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({ size: 'A4', margin: 42, bufferPages: true });
-    const chunks = [];
-    doc.on('data', (chunk) => chunks.push(chunk));
-    doc.on('error', reject);
-    doc.on('end', () => resolve(Buffer.concat(chunks)));
-    const width = doc.page.width - 84;
-    const heading = (title) => {
-      if (doc.y > doc.page.height - 110) doc.addPage();
-      doc.moveDown(0.7).fillColor('#173d35').font('Helvetica-Bold').fontSize(12).text(title);
-      doc.moveDown(0.25);
-    };
-    const lines = (rows, format) => {
-      if (!rows.length)
-        return doc.fillColor('#718175').font('Helvetica').fontSize(8).text('No records.');
-      for (const row of rows) {
-        if (doc.y > doc.page.height - 70) doc.addPage();
-        doc
-          .fillColor('#314b40')
-          .font('Helvetica')
-          .fontSize(8)
-          .text('• ' + format(row), { width });
-        doc.moveDown(0.18);
-      }
-    };
-    doc.rect(0, 0, doc.page.width, 94).fill('#173d35');
-    doc.fillColor('white').font('Helvetica-Bold').fontSize(18).text(company, 42, 28);
-    doc.fontSize(14).text('Daily Site Management Report', 42, 52);
-    doc
-      .fillColor('#d9e8df')
-      .font('Helvetica')
-      .fontSize(9)
-      .text(
-        `${report.snapshot.project.name} · ${day(report.report_date)} · Version ${report.version}`,
-        42,
-        72,
-      );
-    doc.y = 112;
-    doc
-      .fillColor('#314b40')
-      .font('Helvetica-Bold')
-      .fontSize(10)
-      .text(`Status: ${report.status}   |   Prepared by: ${report.created_by_name}`);
-    heading('Executive summary');
-    doc
-      .font('Helvetica')
-      .fontSize(9)
-      .text(report.executive_summary || 'No executive summary entered.');
-    heading('Detailed work progress');
-    lines(
-      report.activity_lines || report.snapshot.progress,
-      (row) =>
-        `${row.activity}${row.location ? ` · ${row.location}` : ''}${row.work_package ? ` · ${row.work_package}` : ''} · planned ${formatQuantity(row.planned_quantity)} ${row.unit || ''} · achieved ${formatQuantity(row.achieved_quantity ?? row.quantity)} ${row.unit || ''} · variance ${formatQuantity(row.variance)}`,
-    );
-    heading('Labour & attendance');
-    doc
-      .font('Helvetica')
-      .fontSize(9)
-      .text(
-        `${report.snapshot.labour.summary.workers} workers · ${report.snapshot.labour.summary.entries} attendance entries · ${report.snapshot.labour.summary.hours} regular hours · ${report.snapshot.labour.summary.overtime_hours} overtime hours`,
-      );
-    lines(
-      report.snapshot.labour.rows,
-      (row) =>
-        `${row.worker_name} · ${row.trade} · ${row.attendance_status} · ${row.work_description || 'No work detail'}`,
-    );
-    heading('Equipment activity');
-    lines(
-      report.snapshot.equipment,
-      (row) =>
-        `${row.name} · ${row.status} · ${row.work_description || 'No work detail'} · ${row.approval_status}`,
-    );
-    heading('Materials & stock movement');
-    lines(
-      report.snapshot.materials,
-      (row) =>
-        `${row.material_name} · ${row.type} · ${formatQuantity(row.quantity)} ${row.unit} · ${row.reference || 'No reference'}`,
-    );
-    heading('Safety and quality');
-    lines(
-      [...report.snapshot.safety, ...report.snapshot.quality],
-      (row) =>
-        `${row.kind} · ${row.title} · ${row.status} · ${row.responsible_person || 'Owner not recorded'}`,
-    );
-    heading('Delays and blockers');
-    lines(
-      report.delays || [],
-      (row) =>
-        `${row.category} · ${row.description} · ${row.status} · ${row.lost_hours ?? 0} lost hour(s) · owner ${row.owner || 'not assigned'} · ${row.corrective_action || 'No corrective action'}`,
-    );
-    doc.font('Helvetica-Bold').fontSize(9).text('Delays / blockers');
-    doc.font('Helvetica').text(report.delay_notes || 'No delays or blockers entered.');
-    heading('Site instructions and decisions');
-    lines(
-      report.site_instructions || [],
-      (row) =>
-        `${row.reference || 'Instruction'} · ${row.instruction} · ${row.status} · responsible ${row.responsible_person || 'not assigned'}`,
-    );
-    heading('Next-day plan');
-    lines(
-      report.tomorrow_plan || [],
-      (row) =>
-        `${row.activity}${row.location ? ` · ${row.location}` : ''} · ${formatQuantity(row.planned_quantity)} ${row.unit || ''} · ${row.planned_workers ?? '—'} workers · ${row.materials_equipment || 'No resource detail'}`,
-    );
-    doc.moveDown(0.4).font('Helvetica-Bold').text('Additional look-ahead notes');
-    doc.font('Helvetica').text(report.lookahead || 'No look-ahead entered.');
-    heading('Photo evidence');
-    const photos = report.snapshot.photos.filter((photo) => photo.type.startsWith('image/'));
-    const finish = async () => {
-      for (const photo of photos.slice(0, 12)) {
-        try {
-          const bytes = await readReportMedia(photo);
-          if (doc.y > doc.page.height - 210) doc.addPage();
-          doc.image(bytes, { fit: [width, 160], align: 'center' });
-          doc
-            .font('Helvetica')
-            .fontSize(7)
-            .fillColor('#607167')
-            .text(photo.name || 'Site photo');
-          doc.moveDown(0.5);
-        } catch {
-          doc
-            .font('Helvetica')
-            .fontSize(8)
-            .text(`Evidence unavailable: ${photo.name || photo.id}`);
-        }
-      }
-      if (!photos.length)
-        doc
-          .font('Helvetica')
-          .fontSize(8)
-          .text('No site photos attached to daily progress records.');
-      const pages = doc.bufferedPageRange();
-      for (let index = 0; index < pages.count; index++) {
-        doc.switchToPage(index);
-        doc
-          .fillColor('#748178')
-          .font('Helvetica')
-          .fontSize(7)
-          .text(
-            `Generated by Nirman · Page ${index + 1} of ${pages.count}`,
-            42,
-            doc.page.height - 28,
-            {
-              width,
-              align: 'right',
-            },
-          );
-      }
-      doc.end();
-    };
-    finish().catch(reject);
-  });
-}
-
 const numericQuantity = (value) => (value == null || value === '' ? null : Number(value));
+
+function siteReportSheet(workbook, report, company) {
+  const page = workbook.addWorksheet('Daily Site Report', {
+    pageSetup: {
+      paperSize: 9,
+      orientation: 'portrait',
+      fitToPage: true,
+      fitToWidth: 1,
+      fitToHeight: 0,
+    },
+  });
+  [7, 32, 11.44, 11.44, 11.44, 11.44, 10, 38].forEach((width, index) => {
+    page.getColumn(index + 1).width = width;
+  });
+  const border = { style: 'thin', color: { argb: 'FF627168' } };
+  const row = (text, ranges, options = {}) => {
+    const target = page.addRow([]);
+    ranges.forEach(([from, to], index) => {
+      if (from !== to) page.mergeCells(target.number, from, target.number, to);
+      const cell = target.getCell(from);
+      cell.value = text[index] ?? '';
+      cell.font = { name: 'Times New Roman', size: options.size || 10, bold: !!options.bold };
+      cell.alignment = {
+        horizontal: options.center ? 'center' : 'left',
+        vertical: 'middle',
+        wrapText: true,
+      };
+      if (options.grid) cell.border = { top: border, bottom: border, left: border, right: border };
+    });
+    const lines = ranges.map(([from, to], index) => {
+      let room = 0;
+      for (let column = from; column <= to; column++) room += page.getColumn(column).width;
+      return String(text[index] ?? '')
+        .split('\n')
+        .reduce((total, line) => total + Math.max(1, Math.ceil(line.length / room)), 0);
+    });
+    target.height = Math.min(400, Math.max(18, ...lines.map((count) => count * 13 + 4)));
+  };
+  const project = report.snapshot.project;
+  for (const heading of [company, 'Project: ' + project.name, 'DAILY SITE REPORT'])
+    row([heading], [[1, 8]], { bold: true, size: 12, center: true });
+  row(['Client: ' + text(project.client)], [[1, 8]]);
+  row(
+    ['Contract No: ' + project.code, 'Date: ' + day(report.report_date)],
+    [
+      [1, 4],
+      [5, 8],
+    ],
+  );
+  row(
+    [
+      report.status +
+        ' | Version ' +
+        report.version +
+        (report.day_status === 'No work' ? ' | No work' : ''),
+    ],
+    [[1, 8]],
+    { bold: true },
+  );
+  const allColumns = Array.from({ length: 8 }, (_, index) => [index + 1, index + 1]);
+  const grids = {
+    manpower: [
+      [1, 1],
+      [2, 3],
+      [4, 4],
+      [5, 7],
+      [8, 8],
+    ],
+    equipment: [
+      [1, 1],
+      [2, 2],
+      [3, 3],
+      [4, 4],
+      [5, 5],
+      [6, 7],
+      [8, 8],
+    ],
+    activity: [
+      [1, 1],
+      [2, 2],
+      [3, 3],
+      [4, 4],
+      [5, 5],
+      [6, 7],
+      [8, 8],
+    ],
+    inspections: [
+      [1, 1],
+      [2, 2],
+      [3, 8],
+    ],
+    visits: [
+      [1, 1],
+      [2, 3],
+      [4, 8],
+    ],
+    interruptions: [
+      [1, 1],
+      [2, 3],
+      [4, 8],
+    ],
+  };
+  for (const section of siteReportTables(report)) {
+    const grid = grids[section.key] || allColumns;
+    row(
+      [section.letter, section.title],
+      [
+        [1, 1],
+        [2, 8],
+      ],
+      { bold: true, grid: true },
+    );
+    const labels = section.fields.map((field) => field[1]);
+    row(section.numbered ? ['S.N.', ...labels] : labels, grid, { bold: true, grid: true });
+    (section.rows.length ? section.rows : [['None recorded']]).forEach((values, index) => {
+      const total = section.key === 'labour' && index === section.rows.length - 1;
+      row(
+        section.numbered ? [total || !section.rows.length ? '' : index + 1, ...values] : values,
+        grid,
+        { grid: true, bold: total },
+      );
+    });
+  }
+  row(['Prepared by: ' + text(report.created_by_name)], [[1, 8]]);
+  row(['Verified and submitted by: ' + text(report.verified_by_name)], [[1, 8]]);
+  row(['Approved by: ' + text(report.reviewed_by_name)], [[1, 8]]);
+}
 
 async function excel(report, company) {
   const workbook = new ExcelJS.Workbook();
   workbook.creator = company;
+  siteReportSheet(workbook, report, company);
   const overview = workbook.addWorksheet('Overview');
   overview.addRows([
     [company, 'Daily Site Management Report'],
@@ -179,7 +150,10 @@ async function excel(report, company) {
     ['Date', day(report.report_date)],
     ['Version', report.version],
     ['Status', report.status],
-    ['Executive summary', report.executive_summary],
+    [
+      'Executive summary',
+      report.day_status === 'No work' ? report.no_work_reason : report.executive_summary,
+    ],
     ['Delays / blockers', report.delay_notes],
     ['Look-ahead', report.lookahead],
   ]);
@@ -212,7 +186,10 @@ async function excel(report, company) {
       'Responsible person',
       'Remarks',
     ],
-    (report.activity_lines || report.snapshot.progress).map((row) => [
+    (report.day_status === 'No work'
+      ? [{ activity: 'No work performed', remarks: report.no_work_reason }]
+      : report.activity_lines || report.snapshot.progress
+    ).map((row) => [
       row.activity,
       row.location,
       row.work_package,
@@ -322,13 +299,14 @@ async function excel(report, company) {
 export async function siteReportDocument(report, company, format) {
   if (!['pdf', 'xlsx'].includes(format))
     throw Object.assign(Error('Choose PDF or Excel'), { status: 400 });
-  const buffer = format === 'pdf' ? await pdf(report, company) : await excel(report, company);
+  const buffer =
+    format === 'pdf' ? await dailySiteReportPdf(report, company) : await excel(report, company);
   return {
     buffer,
     type:
       format === 'pdf'
         ? 'application/pdf'
         : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    filename: `${safeName(report.snapshot.project.code)}-site-report-${day(report.report_date)}-v${report.version}.${format}`,
+    filename: `${safeName(report.snapshot.project.code)}-site-report-${day(report.report_date)}-v${report.version}${format === 'pdf' ? '-approved' : ''}.${format}`,
   };
 }

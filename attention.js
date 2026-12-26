@@ -1,6 +1,8 @@
+import { canReviewSubmission } from './public/review-access.js';
 import { canIssueStore } from './store-issue-requests.js';
 import { formatQuantity } from './public/ui-utils.js';
 import { can, equipmentAccessScope, hasCompanyAccountingScope } from './access.js';
+import { canManageInsurance } from './equipment-insurance.js';
 
 const day = (value) => String(value || '').slice(0, 10);
 const timestamp = (value) =>
@@ -10,6 +12,7 @@ const equipmentTables = new Set([
   'equipment_logs',
   'equipment_fuel_requests',
   'equipment_maintenance_requests',
+  'equipment_insurance_claims',
 ]);
 function insuranceDeadline(expiry, today) {
   const days = (Date.parse(expiry) - Date.parse(today)) / 86400000;
@@ -140,8 +143,8 @@ export function createAttention({
             if (
               ((user.role === 'director' &&
                 ['procurement_requests', 'procurement_rfqs'].includes(table)) ||
-                [].concat(actor).every((field) => row[field] !== user.id)) &&
-              row.updated_by !== user.id
+                canReviewSubmission(user, ...[].concat(actor).map((field) => row[field]))) &&
+              canReviewSubmission(user, row.updated_by)
             )
               add(
                 { ...row, review_required: true },
@@ -177,6 +180,34 @@ export function createAttention({
       'Approvals',
       'report',
     );
+    if (can(user, 'verify:site_reports') || can(user, 'approve:daily_reports'))
+      jobs.push(
+        rows(
+          'site_report_packages',
+          'id,project_id,report_date,version,status,created_at,submitted_at,created_by,verified_by',
+          "status IN ('Draft', 'Pending')",
+          (row) => ['Draft', 'Pending'].includes(row.status),
+        ).then((list) => {
+          for (const row of list) {
+            const draft = row.status === 'Draft';
+            const actionable = draft
+              ? can(user, 'verify:site_reports')
+              : can(user, 'approve:daily_reports') &&
+                canReviewSubmission(user, row.created_by, row.verified_by);
+            if (actionable)
+              add(
+                { ...row, created_at: row.submitted_at || row.created_at, review_required: true },
+                draft
+                  ? 'Daily site report awaiting verification'
+                  : 'Daily site report awaiting approval',
+                day(row.report_date) + ' · Version ' + row.version,
+                'Site report builder',
+                draft ? 'site-report-verification' : 'site-report-approval',
+                draft ? 'Authorized project verifier' : 'Authorized report approver',
+              );
+          }
+        }),
+      );
     review(
       'approve:expenses',
       'expenses',
@@ -218,7 +249,11 @@ export function createAttention({
         ).then((entries) => {
           for (const row of entries) {
             const pending = row.status === 'Pending';
-            if (pending ? !canApproveOffice || row.submitted_by === user.id : !canPayOffice)
+            if (
+              pending
+                ? !canApproveOffice || !canReviewSubmission(user, row.submitted_by)
+                : !canPayOffice
+            )
               continue;
             add(
               {
@@ -404,8 +439,7 @@ export function createAttention({
                   ...row,
                   review_required:
                     can(user, 'approve:' + kind) &&
-                    row.requested_by !== user.id &&
-                    row.updated_by !== user.id &&
+                    canReviewSubmission(user, row.requested_by, row.updated_by) &&
                     (kind === 'safety'
                       ? row.status === 'Ready for closure'
                       : ['Requested', 'Ready for reinspection'].includes(row.status)),
@@ -622,7 +656,7 @@ export function createAttention({
             if (
               row.status === 'Submitted' &&
               can(user, 'review:correspondence') &&
-              row.created_by !== user.id
+              canReviewSubmission(user, row.created_by)
             )
               add(
                 row,
@@ -684,6 +718,44 @@ export function createAttention({
                   expiry,
                 );
               }
+        }),
+      );
+    if (canManageInsurance(user))
+      jobs.push(
+        rows(
+          'equipment_insurance_claims',
+          'id,project_id,equipment_name,registration,status,created_at,filing_deadline,follow_up_date,owner_name',
+          "status IN ('To file', 'Submitted', 'Under review', 'Approved')",
+          (row) => ['To file', 'Submitted', 'Under review', 'Approved'].includes(row.status),
+        ).then((claims) => {
+          for (const claim of claims) {
+            const deadline = claim.status === 'To file' ? day(claim.filing_deadline) : '';
+            const followUp = day(claim.follow_up_date);
+            if (claim.status !== 'To file' && (!followUp || followUp > today)) continue;
+            const due = [deadline, followUp].filter(Boolean).sort()[0];
+            const action =
+              deadline && deadline < today
+                ? 'Insurance filing deadline missed'
+                : claim.status === 'To file'
+                  ? 'Insurance claim to file'
+                  : 'Insurance claim follow-up due';
+            const detail = [
+              claim.registration,
+              deadline && 'File by ' + deadline,
+              followUp && 'Follow up ' + followUp,
+            ]
+              .filter(Boolean)
+              .join(' · ');
+            add(
+              claim,
+              action + ' · ' + claim.equipment_name,
+              detail,
+              'Equipment',
+              'insurance-claim',
+              claim.owner_name || 'Equipment team',
+              due,
+            );
+          }
         }),
       );
     if (commerce?.financeDeadlines)

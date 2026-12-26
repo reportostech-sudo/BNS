@@ -57,6 +57,7 @@ const memoryTables = [
   'equipment_requests',
   'equipment_fuel_requests',
   'equipment_maintenance_requests',
+  'equipment_insurance_claims',
   'equipment_expense_reviews',
   'cost_codes',
   'boq_items',

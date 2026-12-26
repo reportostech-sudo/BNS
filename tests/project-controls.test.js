@@ -135,6 +135,34 @@ test('measurements require independent approval and cannot exceed revised BOQ qu
   );
   assert.equal(approved.status, 200);
   assert.equal(approved.data.reviewed_by_name, 'project_manager');
+  const openingPath = 'project-controls/boq-items/' + item.id;
+  assert.equal((await req(openingPath, 'PATCH', { opening_quantity: 300 }, engineer)).status, 403);
+  assert.equal((await req(openingPath, 'PATCH', { opening_quantity: 801 }, manager)).status, 409);
+  assert.equal((await req(openingPath, 'PATCH', { opening_quantity: 300 }, manager)).status, 200);
+  const overRemaining = await req(
+    'project-controls/measurements',
+    'POST',
+    {
+      boq_item_id: item.id,
+      measurement_date: '2026-10-25',
+      reference: 'MB-OPENING-BALANCE',
+      quantity: 501,
+    },
+    engineer,
+  );
+  assert.equal(overRemaining.status, 201);
+  assert.equal(
+    (
+      await req(
+        'project-controls/measurements/' + overRemaining.data.id,
+        'PATCH',
+        { status: 'Approved' },
+        manager,
+      )
+    ).status,
+    409,
+  );
+  assert.equal((await req(openingPath, 'PATCH', { opening_quantity: 0 }, manager)).status, 200);
   const over = await req(
     'project-controls/measurements',
     'POST',
@@ -280,7 +308,13 @@ test('subcontract RA bills calculate retention, advance recovery, TDS and indepe
     role: pm.role,
     active: true,
     project_ids: [project.id],
-    permissions: ['manage:boq', 'measure:boq', 'approve:measurements', 'view:project_values'],
+    permissions: [
+      'manage:boq',
+      'measure:boq',
+      'approve:measurements',
+      'view:project_values',
+      'verify:subcontract_attendance',
+    ],
   });
   const order = await req('project-controls/subcontract-orders', 'POST', {
     project_id: project.id,
@@ -446,6 +480,16 @@ test('subcontract workers, muster and BOQ progress remain separate from payroll 
     ppe_issued: true,
   });
   assert.equal(worker.status, 201, JSON.stringify(worker.data));
+  const stage = await req('timeline', 'POST', {
+    project_id: project.id,
+    title: 'Excavation section',
+    start_date: '2026-11-01',
+    end_date: '2026-12-30',
+    progress: 0,
+    weight: 1,
+    planned_cost: 0,
+  });
+  assert.equal(stage.status, 201);
   const attendance = await req(
     'project-controls/subcontract-attendance',
     'POST',
@@ -457,10 +501,75 @@ test('subcontract workers, muster and BOQ progress remain separate from payroll 
       overtime_hours: 1,
       work_location: 'Chainage 1+100',
       work_description: 'Manual trimming after excavation',
+      milestone_id: stage.data.id,
     },
     engineer,
   );
   assert.equal(attendance.status, 201, JSON.stringify(attendance.data));
+  const attendancePath = 'project-controls/subcontract-attendance/' + attendance.data.id;
+  assert.equal(attendance.data.milestone_id, stage.data.id);
+  assert.equal(attendance.data.verification_status, 'Pending');
+  assert.equal(
+    (await req(attendancePath, 'PATCH', { action: 'verify', version: 1 }, engineer)).status,
+    403,
+  );
+  const returned = await req(
+    attendancePath,
+    'PATCH',
+    {
+      action: 'return',
+      version: 1,
+      review_note: 'Confirm the chainage.',
+    },
+    manager,
+  );
+  assert.equal(returned.status, 200, JSON.stringify(returned.data));
+  assert.equal(returned.data.verification_status, 'Returned');
+  const corrected = await req(
+    attendancePath,
+    'PATCH',
+    {
+      ...attendance.data,
+      action: 'correct',
+      version: returned.data.version,
+      work_location: 'Chainage 1+120',
+    },
+    engineer,
+  );
+  assert.equal(corrected.status, 200);
+  assert.equal(corrected.data.verification_status, 'Pending');
+  assert.equal(
+    (await req(attendancePath, 'PATCH', { action: 'verify', version: 1 }, manager)).status,
+    409,
+  );
+  const verified = await req(
+    attendancePath,
+    'PATCH',
+    { action: 'verify', version: corrected.data.version },
+    manager,
+  );
+  assert.equal(verified.status, 200);
+  assert.equal(verified.data.verification_status, 'Verified');
+  assert.equal(verified.data.work_location, 'Chainage 1+120');
+  assert.deepEqual(
+    verified.data.review_history.entries.map((row) => row.action),
+    ['return', 'correct', 'verify'],
+  );
+  const report = await req('site-report-builder', 'POST', {
+    project_id: project.id,
+    report_date: '2026-11-10',
+  });
+  assert.equal(report.status, 201);
+  const subcontractLabour = report.data.site_format.labour.find((row) =>
+    row.remarks?.includes('Labour Gang Contractor'),
+  );
+  assert.match(subcontractLabour.remarks, /SC-LABOUR-OPS · Subcontract Worker One · 1 verified/);
+  assert.ok(
+    report.data.activity_lines.some(
+      (row) =>
+        row.activity === 'Excavation section' && row.remarks.includes('Labour Gang Contractor'),
+    ),
+  );
   assert.equal(
     (
       await req(

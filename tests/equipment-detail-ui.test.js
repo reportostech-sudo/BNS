@@ -23,6 +23,9 @@ test('machine name opens details and its fuel actions without a runtime error', 
       nodes.set(key, {
         addEventListener: (event, fn) => (events[key + ':' + event] = fn),
         classList: { add() {} },
+        dataset: {},
+        querySelectorAll: () => [],
+        insertAdjacentHTML() {},
         querySelector: (selector) => (selector === '[data-log-work]' ? node(selector) : null),
       });
     return nodes.get(key);

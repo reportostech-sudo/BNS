@@ -1,3 +1,4 @@
+import { canReviewSubmission } from './public/review-access.js';
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -206,6 +207,8 @@ export async function createApprovalWorkflows({ pool, memory, root = process.cwd
       if (user.role !== step.role && user.role !== 'director' && !delegated)
         fail('This approval is waiting for ' + step.label, 403);
       if (!can(user, 'approve:expenses')) fail('Expense approval access denied', 403);
+      if (!canReviewSubmission(user, instance.submitted_by))
+        fail('A different authorized user must review this record', 403);
       if (!['Approved', 'Rejected'].includes(decision)) fail('Choose approve or reject');
       if (decision === 'Rejected' && !clean(note, 1000)) fail('Enter a rejection reason');
       const record = {
@@ -273,6 +276,7 @@ export async function createApprovalWorkflows({ pool, memory, root = process.cwd
             can_review: Boolean(
               step &&
               can(user, 'approve:expenses') &&
+              canReviewSubmission(user, instance.submitted_by) &&
               (user.role === 'director' || user.role === step.role || delegated),
             ),
             delegated: Boolean(delegated),

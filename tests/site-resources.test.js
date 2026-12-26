@@ -2,6 +2,8 @@ import { waitForServer } from './server-ready.js';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { kathmanduToday } from '../public/ui-utils.js';
 let child, admin, supervisor, project;
 const base = 'http://127.0.0.1:13100/api/';
 async function req(path, method = 'GET', body, auth = admin) {
@@ -51,6 +53,143 @@ before(async () => {
   ).cookie;
 });
 after(() => child?.kill());
+
+test('Head Office insurance claims surface missed deadlines and stop reminding after settlement', async () => {
+  const machine = await req('site-resources/equipment', 'POST', {
+    project_id: 'head-office',
+    name: 'Insurance fleet pickup',
+    category: 'Pickup',
+    registration: 'CLAIM-PICKUP-01',
+    ownership: 'In-house',
+    meter_unit: 'Kilometres',
+    insurer: 'Fleet insurance',
+    insurance_policy: 'POL-123',
+  });
+  assert.equal(machine.status, 201);
+  const date = (days) => kathmanduToday(new Date(Date.now() + days * 86400000));
+  const endpoint = 'site-resources/equipment-insurance-claims';
+  const incident = {
+    equipment_id: machine.data.id,
+    incident_type: 'Damage',
+    incident_date: date(-3),
+    incident_location: 'Office yard',
+    description: 'Rear windscreen damaged',
+    filing_deadline: date(-1),
+    submission_id: randomUUID(),
+  };
+  assert.equal((await req(endpoint, 'POST', incident, supervisor)).status, 404);
+  const reported = await req(endpoint, 'POST', incident);
+  assert.equal(reported.status, 201);
+  const claim = reported.data;
+  assert.equal(claim.status, 'To file');
+  assert.equal(claim.policy_number, 'POL-123');
+  assert.equal((await req(endpoint, 'POST', incident)).data.id, claim.id);
+
+  const findNotice = async (auth) =>
+    (await req('attention', 'GET', undefined, auth)).data.find((item) => item.id === claim.id);
+  assert.equal((await findNotice(admin)).overdue, true);
+  assert.equal((await findNotice(admin)).due_date, incident.filing_deadline);
+  assert.equal(await findNotice(supervisor), undefined);
+  const claims = (await req('site-resources', 'GET', undefined, supervisor)).data
+    .equipment_insurance_claims;
+  assert.ok(!claims.some((row) => row.id === claim.id));
+
+  const path = endpoint + '/' + claim.id;
+  const submission = {
+    version: claim.version,
+    status: 'Submitted',
+    owner_name: 'Fleet manager',
+    follow_up_date: date(5),
+    submitted_date: date(0),
+    claimed_amount: '50000.25',
+    note: 'Submitted repair estimate',
+  };
+  assert.equal((await req(path, 'PATCH', submission, supervisor)).status, 404);
+  assert.equal(
+    (await req(path, 'PATCH', { ...submission, submitted_date: '2026-13-01' })).status,
+    400,
+  );
+  const submitted = await req(path, 'PATCH', submission);
+  assert.equal(submitted.status, 200);
+  assert.equal(await findNotice(admin), undefined);
+  assert.equal((await req(path, 'PATCH', submission)).status, 409);
+  const due = await req(path, 'PATCH', {
+    version: submitted.data.version,
+    follow_up_date: date(0),
+  });
+  assert.equal(due.status, 200);
+  assert.equal(
+    (await findNotice(admin)).title,
+    'Insurance claim follow-up due · Insurance fleet pickup',
+  );
+  const settled = await req(path, 'PATCH', {
+    version: due.data.version,
+    status: 'Settled',
+    settled_date: date(0),
+    settlement_amount: '45000.25',
+    note: 'Payment received',
+  });
+  assert.equal(settled.status, 200);
+  assert.equal(settled.data.settlement_amount, 45000.25);
+  assert.equal(settled.data.activity.updates.length, 3);
+  assert.equal(settled.data.follow_up_date, null);
+  assert.equal(await findNotice(admin), undefined);
+});
+
+test('an accident repair request opens one linked insurance claim and validates both records together', async () => {
+  const { data: machine } = await req('site-resources/equipment', 'POST', {
+    project_id: 'head-office',
+    name: 'Accident repair pickup',
+    category: 'Pickup',
+    registration: 'CLAIM-REPAIR-01',
+    ownership: 'In-house',
+    meter_unit: 'Kilometres',
+    insurer: 'Fleet insurance',
+  });
+  const today = kathmanduToday();
+  const endpoint = 'site-resources/equipment-maintenance-requests';
+  const request = {
+    equipment_id: machine.id,
+    request_date: today,
+    maintenance_type: 'Repair',
+    urgency: 'Normal',
+    issue: 'Replace the damaged bumper',
+    estimated_cost: 25000,
+    insurance_incident: { incident_type: 'Accident', incident_date: today },
+    submission_id: randomUUID(),
+  };
+  assert.equal((await req(endpoint, 'POST', request)).status, 400);
+  const before = (await req('site-resources')).data;
+  assert.ok(!before.equipment_maintenance_requests.some((row) => row.equipment_id === machine.id));
+  assert.ok(!before.equipment_insurance_claims.some((row) => row.equipment_id === machine.id));
+
+  request.insurance_incident.incident_location = 'Office yard';
+  const saved = await req(endpoint, 'POST', request);
+  assert.equal(saved.status, 201);
+  assert.equal(saved.data.status, 'Pending');
+  assert.deepEqual((await req(endpoint, 'POST', request)).data, {
+    id: saved.data.id,
+    insurance_claim_id: saved.data.insurance_claim_id,
+  });
+  assert.equal(
+    (await req(endpoint, 'POST', { ...request, issue: 'A different issue' })).status,
+    409,
+  );
+  const records = (await req('site-resources')).data;
+  assert.equal(
+    records.equipment_maintenance_requests.filter((row) => row.equipment_id === machine.id).length,
+    1,
+  );
+  const claims = records.equipment_insurance_claims.filter(
+    (row) => row.equipment_id === machine.id,
+  );
+  assert.equal(claims.length, 1);
+  assert.equal(claims[0].id, saved.data.insurance_claim_id);
+  assert.equal(claims[0].maintenance_request_id, saved.data.id);
+  assert.equal(claims[0].description, request.issue);
+  assert.equal(claims[0].status, 'To file');
+  assert.ok((await req('attention')).data.some((item) => item.id === claims[0].id));
+});
 
 test('site supervisor requests a machine and an independent allocator assigns it', async () => {
   const machine = await req('site-resources/equipment', 'POST', {
@@ -200,6 +339,14 @@ test('completed equipment invoice is independently verified, billed once, and se
     supervisor,
   );
   assert.equal(verify.status, 200, JSON.stringify(verify.data));
+  const repeated = await req(
+    endpoint,
+    'PATCH',
+    { source_type: 'fuel', action: 'verify' },
+    supervisor,
+  );
+  assert.equal(repeated.status, 409);
+  assert.equal(repeated.data.error, 'This expense is already verified');
   const bill = await req(endpoint, 'PATCH', {
     source_type: 'fuel',
     action: 'create',
@@ -546,6 +693,34 @@ test('driver sees assigned equipment, submits logs, and requires supervisor appr
     [machine.data.id],
   );
   assert.equal(visible.materials.length, 0);
+  const claimsEndpoint = 'site-resources/equipment-insurance-claims';
+  const incident = {
+    incident_type: 'Accident',
+    incident_date: kathmanduToday(),
+    incident_location: 'Loading area',
+    description: 'Damaged bumper during a delivery',
+  };
+  assert.equal(
+    (await req(claimsEndpoint, 'POST', { ...incident, equipment_id: other.data.id }, driver))
+      .status,
+    404,
+  );
+  const reported = await req(
+    claimsEndpoint,
+    'POST',
+    { ...incident, equipment_id: machine.data.id },
+    driver,
+  );
+  assert.equal(reported.status, 201);
+  assert.equal(reported.data.status, 'To file');
+  assert.equal(
+    (await req(claimsEndpoint + '/' + reported.data.id, 'PATCH', { status: 'Settled' }, driver))
+      .status,
+    403,
+  );
+  const operatorClaims = (await req('site-resources', 'GET', null, unassignedCookie)).data
+    .equipment_insurance_claims;
+  assert.ok(!operatorClaims.some((row) => row.id === reported.data.id));
   const workspace = (await req('data', 'GET', null, driver)).data;
   assert.deepEqual(workspace.daily_reports, []);
   assert.deepEqual(workspace.tasks, []);

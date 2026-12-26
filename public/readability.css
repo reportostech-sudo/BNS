@@ -1275,6 +1275,22 @@ td small {
   border: 1px solid #e1e8df;
   border-radius: 8px;
 }
+.project-opening-setup {
+  border: 1px solid #e1e8df;
+  border-radius: 8px;
+  padding: 12px;
+}
+.project-opening-setup summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+.project-opening-summary .section-toolbar h3 {
+  margin: 0;
+}
+.project-opening-work {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .project-note {
   line-height: 1.8 !important;
   margin: 15px 0 !important;

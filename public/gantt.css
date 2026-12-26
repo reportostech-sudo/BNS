@@ -204,3 +204,216 @@
     font-size: 11px;
   }
 }
+
+.gantt-label {
+  padding-inline-start: calc(8px + 12px * var(--package-depth, 0));
+}
+.stage-package-panel .timeline-heading {
+  align-items: flex-start;
+}
+.stage-package-panel .timeline-heading p {
+  margin: 5px 0 0;
+  color: #53675d;
+}
+.stage-package-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+}
+.stage-package-row {
+  display: grid;
+  grid-template-columns: minmax(9rem, 1.25fr) minmax(8rem, 1fr) minmax(5rem, 0.6fr) auto;
+  align-items: center;
+  gap: 8px 14px;
+  margin-inline-start: calc(10px * var(--package-depth, 0));
+  padding: 12px 14px;
+  border: 1px solid #dbe7df;
+  border-radius: 9px;
+  background: #fff;
+  overflow-wrap: anywhere;
+}
+.stage-package-label small,
+.stage-package-meter small,
+.stage-package-plan .badge {
+  display: block;
+  margin-top: 4px;
+}
+.stage-package-label small,
+.stage-package-meter small {
+  color: #53675d;
+}
+.stage-package-plan time {
+  white-space: nowrap;
+}
+.stage-package-plan .badge {
+  width: fit-content;
+  white-space: normal;
+}
+.stage-package-meter progress {
+  display: block;
+  width: 100%;
+  height: 8px;
+  margin-top: 3px;
+  accent-color: #2d7351;
+}
+.stage-package-actions {
+  display: flex;
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 4px;
+}
+.stage-package-actions .btn {
+  min-height: 40px;
+  white-space: normal;
+}
+@media (max-width: 900px) {
+  .stage-package-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .stage-package-label,
+  .stage-package-actions {
+    grid-column: 1 / -1;
+  }
+  .stage-package-actions {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+}
+
+.timeline-share-plan .timeline-heading p {
+  margin: 5px 0 0;
+  color: #53675d;
+}
+.timeline-share-total,
+.stage-package-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #edf5ef;
+  color: #305142;
+}
+.timeline-share-rows {
+  display: grid;
+  gap: 8px;
+}
+.timeline-share-row {
+  display: grid;
+  grid-template-columns: minmax(9rem, 1.5fr) repeat(3, minmax(5rem, 0.7fr)) auto;
+  gap: 8px 14px;
+  align-items: center;
+  padding: 10px 12px;
+  border: 1px solid #dbe7df;
+  border-radius: 8px;
+}
+.timeline-share-row small {
+  display: block;
+  color: #53675d;
+}
+.timeline-share-row button {
+  justify-self: start;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.timeline-share-row button.btn {
+  grid-column: -2;
+  min-height: 40px;
+}
+.stage-package-totals {
+  margin-bottom: 12px;
+}
+@media (max-width: 950px) {
+  .timeline-share-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .timeline-share-row > .report-link {
+    grid-column: 1 / -1;
+  }
+}
+
+.timeline-stage-packages {
+  margin: 1rem 0;
+  padding: 0.85rem;
+  border: 1px solid var(--line, #dce4de);
+  border-inline-start: 3px solid var(--accent, #40765b);
+  border-radius: 8px;
+}
+
+.timeline-stage-packages h4,
+.timeline-stage-packages p,
+.timeline-stage-packages ul {
+  margin: 0;
+}
+
+.timeline-stage-packages ul {
+  list-style: none;
+  padding: 0;
+}
+
+.timeline-stage-packages li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.25rem 1rem;
+  padding-block: 0.5rem;
+  border-top: 1px solid var(--line, #dce4de);
+  overflow-wrap: anywhere;
+}
+
+.timeline-stage-packages h4 small,
+.timeline-stage-packages li span,
+.timeline-stage-packages p {
+  color: var(--muted, #52665a);
+}
+
+.schedule-hierarchy-table .schedule-item {
+  min-width: 14rem;
+  padding-inline-start: calc(14px + 14px * var(--schedule-depth, 0));
+}
+
+.schedule-hierarchy-table .schedule-main-row > td {
+  background: #edf4ef;
+  border-top: 1px solid #dce8de;
+}
+
+.schedule-hierarchy-table .schedule-child-row .schedule-item {
+  box-shadow: inset 3px 0 #cadfce;
+}
+
+.schedule-hierarchy-table td small {
+  display: block;
+  margin-top: 3px;
+  color: #53675d;
+}
+
+.schedule-hierarchy-table .schedule-item-type,
+.schedule-hierarchy-table .schedule-scope {
+  font-weight: 650;
+  color: #2e5b45;
+}
+
+.schedule-hierarchy-table .report-link {
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 750px) {
+  .schedule-lookahead .schedule-hierarchy-table .schedule-item {
+    min-width: 0;
+  }
+
+  .schedule-lookahead .schedule-hierarchy-table .schedule-main-row {
+    background: #edf4ef;
+  }
+
+  .schedule-lookahead .schedule-hierarchy-table .schedule-child-row .schedule-item {
+    padding-inline-start: 10px !important;
+    box-shadow: inset 3px 0 #cadfce !important;
+  }
+}
+
+.stage-package-history {
+  margin-top: 12px;
+}

@@ -1,3 +1,5 @@
+import { workStageOptions } from './work-stage-selection.js';
+import { kathmanduToday } from './ui-utils.js';
 import { newSubmissionId } from './field-drafts.js?v=machineretry1';
 const e = (v) =>
   String(v ?? '').replace(
@@ -31,14 +33,20 @@ export async function loadProjectDocuments(ctx) {
       page = 1;
     const size = 10;
     const upload = (record = null) => {
+      const { stages: available, preferred } = workStageOptions(
+        stages.filter((stage) => stage.project_id === projectId),
+        kathmanduToday(),
+      );
       const submission_id = newSubmissionId();
       modal(
         `<form id="project-document-form"><div class="modal-header"><h2>${record ? 'New revision · ' + e(record.title) : 'Upload project document'}</h2><button type="button" data-close aria-label="Close">×</button></div><div class="form-grid">${
           record
             ? ''
-            : `<label class="field wide">Document title<input name="title" maxlength="200" required></label><label class="field">Category<select name="category">${data.categories.map((c) => '<option>' + e(c) + '</option>').join('')}</select></label><label class="field">Document / drawing reference<input name="reference" maxlength="200" placeholder="e.g. Structural drawing S-01"></label><label class="field wide">Related timeline stage (optional)<select name="milestone_id"><option value="">Whole project / general document</option>${stages
-                .filter((s) => s.project_id === projectId)
-                .map((s) => '<option value="' + e(s.id) + '">' + e(s.title) + '</option>')
+            : `<label class="field wide">Document title<input name="title" maxlength="200" required></label><label class="field">Category<select name="category">${data.categories.map((c) => '<option>' + e(c) + '</option>').join('')}</select></label><label class="field">Document / drawing reference<input name="reference" maxlength="200" placeholder="e.g. Structural drawing S-01"></label><label class="field wide">Related timeline stage (optional)<select name="milestone_id"><option value="">Whole project / general document</option>${available
+                .map(
+                  (s) =>
+                    `<option value="${e(s.id)}" ${preferred.length === 1 && preferred[0].id === s.id ? 'selected' : ''}>${e(s.title)}</option>`,
+                )
                 .join(
                   '',
                 )}</select></label><label class="field wide">Description / location<textarea name="description" maxlength="2000" rows="3"></textarea></label>`

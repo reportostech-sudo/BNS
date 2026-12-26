@@ -89,6 +89,69 @@ test('project milestones validate dates, permissions, revisions and preserve act
   assert.equal(saved.history[0].progress, 25);
   assert.equal(saved.history.length, 2);
 });
+test('linking a stage package preserves its schedule and rejects packages already used or outside the project', async () => {
+  const made = (await req('timeline', 'POST', stage())).data;
+  const next = (await req('timeline', 'POST', stage())).data;
+  const pkg = (
+    await req('project-controls/cost-codes', 'POST', { project_id: p.id, name: 'Stage parent' })
+  ).data;
+  const elsewhere = (
+    await req('project-controls/cost-codes', 'POST', {
+      project_id: other.id,
+      name: 'Other project package',
+    })
+  ).data;
+  const body = { action: 'link_package', version: made.version, cost_code_id: pkg.id };
+  const path = 'timeline/' + made.id;
+  assert.equal((await req(path, 'PATCH', body, supervisor)).status, 403);
+  assert.equal((await req(path, 'PATCH', { ...body, cost_code_id: elsewhere.id })).status, 400);
+  const linked = await req(path, 'PATCH', body);
+  assert.equal(linked.status, 200);
+  assert.equal(linked.data.cost_code_id, pkg.id);
+  assert.equal(linked.data.start_date, made.start_date);
+  assert.equal(linked.data.baseline_end, made.baseline_end);
+  assert.equal(linked.data.actual_start, made.actual_start);
+  assert.equal(linked.data.progress, made.progress);
+  assert.equal((await req(path, 'PATCH', body)).data.version, linked.data.version);
+  assert.equal(
+    (await req('timeline/' + next.id, 'PATCH', { ...body, version: next.version })).status,
+    409,
+  );
+});
+
+test('timeline project shares are absolute, versioned and capped at 100 percent', async () => {
+  const first = (await req('timeline', 'POST', { ...stage(other), project_share: '6' })).data;
+  assert.equal(first.project_share, 6);
+  const second = (await req('timeline', 'POST', { ...stage(other), project_share: '94' })).data;
+  assert.equal(second.project_share, 94);
+  const exceeding = await req('timeline/' + first.id, 'PATCH', {
+    action: 'project_share',
+    version: first.version,
+    project_share: 7,
+  });
+  assert.equal(exceeding.status, 400);
+  const base = (await req('data?include=projects')).data.projects.find(
+    (row) => row.id === other.id,
+  );
+  assert.equal(base.timeline_stage_progress.allocated, 100);
+  assert.equal(
+    base.timeline_stage_progress.stages.find((row) => row.id === first.id).contribution,
+    1.5,
+  );
+  const cleared = await req('timeline/' + second.id, 'PATCH', {
+    action: 'project_share',
+    version: second.version,
+    project_share: '',
+  });
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.data.project_share, null);
+  const revised = (await req('data?include=projects')).data.projects.find(
+    (row) => row.id === other.id,
+  );
+  assert.equal(revised.timeline_stage_progress.unallocated, 94);
+  assert.equal(revised.progress, 1.5);
+});
+
 test('Gantt rescheduling preserves baseline and actual records with optimistic locking', async () => {
   const made = (
     await req(
@@ -658,4 +721,83 @@ test('stage chat accepts photo-only messages, protects image access and avoids d
     supervisor,
   );
   assert.equal(otherMessage.status, 409);
+});
+
+test('finishing a work package starts the next ready package without starting additional parallel work', async () => {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kathmandu' }).format(new Date());
+  const past = new Date(Date.parse(today) - 4 * 86400000).toISOString().slice(0, 10);
+  const future = new Date(Date.parse(today) + 4 * 86400000).toISOString().slice(0, 10);
+  const group = await req('project-controls/cost-codes', 'POST', {
+    project_id: p.id,
+    code: 'HANDOFF',
+    name: 'Handoff group',
+    budget: 0,
+  });
+  assert.equal(group.status, 201);
+  const timeline = (title, cost_code_id, options = {}) =>
+    req('timeline', 'POST', {
+      ...stage(),
+      title,
+      start_date: past,
+      end_date: future,
+      progress: 0,
+      cost_code_id,
+      ...options,
+    });
+  const main = await timeline('Handoff main stage', group.data.id);
+  assert.equal(main.status, 201);
+  async function packageStage(title, options) {
+    const cost = await req('project-controls/cost-codes', 'POST', {
+      project_id: p.id,
+      name: title,
+      parent_code: group.data.code,
+      budget: 0,
+    });
+    assert.equal(cost.status, 201);
+    const scheduled = await timeline(title, cost.data.id, options);
+    assert.equal(scheduled.status, 201, JSON.stringify(scheduled.data));
+    return scheduled.data;
+  }
+  const first = await packageStage('A. Running package', { progress: 50 });
+  const second = await packageStage('B. Ready package', { dependencies: [first.id] });
+  const parallel = await packageStage('C. Parallel package', {});
+  const deferred = await packageStage('D. Future package', { start_date: future });
+  const finish = (row) =>
+    req('timeline/' + row.id, 'PATCH', {
+      action: 'progress',
+      version: row.version,
+      progress: 100,
+    });
+  const result = await finish(first);
+  assert.equal(result.status, 200, JSON.stringify(result.data));
+  assert.equal(result.data.actual_finish, today);
+  assert.deepEqual(result.data.next_work_package, {
+    id: second.id,
+    title: second.title,
+    started: true,
+  });
+  const get = async (row) => (await req('timeline')).data.find((stage) => stage.id === row.id);
+  const running = await get(second);
+  assert.equal(running.actual_start, today);
+  assert.equal(Number(running.progress), 0);
+  assert.equal(running.start_date, past);
+  assert.match(running.history.at(-1).note, /Started after completing/);
+  assert.equal((await get(parallel)).actual_start, null);
+
+  const started = await req('timeline/' + parallel.id, 'PATCH', {
+    action: 'start',
+    version: parallel.version,
+  });
+  assert.equal(started.status, 200);
+  const finished = await finish(running);
+  assert.equal(finished.status, 200);
+  assert.equal(finished.data.next_work_package, undefined);
+  assert.equal((await get(deferred)).actual_start, null);
+  const last = await finish(started.data);
+  assert.deepEqual(last.data.next_work_package, {
+    id: deferred.id,
+    title: deferred.title,
+    started: false,
+  });
+  assert.equal((await get(deferred)).actual_start, null);
 });

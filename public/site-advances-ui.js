@@ -80,7 +80,9 @@ export async function mountSiteAdvances({
     const canReassign =
       data.can_issue &&
       reviewerOptions.some(
-        (person) => person.id !== advance.manager_id && person.id !== advance.reviewer_id,
+        (person) =>
+          (person.id !== advance.manager_id || person.can_review_own) &&
+          person.id !== advance.reviewer_id,
       );
     return `<section class="card security-card" data-record-id="${e(advance.id)}">
       <div class="card-head"><div><h2>${e(advance.project_name)} · ${e(advance.manager_name)}</h2><p>${shortDate(advance.issued_on)} · ${e(advance.disbursement_reference)} · Issued by ${e(advance.issued_by_name)}</p><p>Head Office reviewer <strong>${e(advance.reviewer_name)}</strong></p></div>
@@ -297,7 +299,8 @@ export async function mountSiteAdvances({
     setup.querySelector('[data-advance-setup-link]')?.addEventListener('click', close);
     manager.onchange = () => {
       const selected = chosen();
-      const reviewers = selected?.reviewers.filter((p) => p.id !== manager.value) || [];
+      const reviewers =
+        selected?.reviewers.filter((p) => p.id !== manager.value || p.can_review_own) || [];
       reviewer.innerHTML = reviewers.length
         ? reviewers.map(option).join('')
         : '<option value="">No eligible reviewer</option>';
@@ -399,7 +402,9 @@ export async function mountSiteAdvances({
     editor(
       'Change Head Office reviewer',
       `<label class="field wide">Head Office reviewer<select name="reviewer_id" required><option value="">Choose a reviewer</option>${reviewers
-        .filter((p) => p.id !== advance.manager_id && p.id !== advance.reviewer_id)
+        .filter(
+          (p) => (p.id !== advance.manager_id || p.can_review_own) && p.id !== advance.reviewer_id,
+        )
         .map(option)
         .join('')}</select></label>`,
       'Save reviewer',

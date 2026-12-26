@@ -1,8 +1,12 @@
+import { workStageCatalogue } from './work-stage-catalogue.js';
+import { workStageOptions } from './public/work-stage-selection.js';
+import { canReviewOwnSubmissions, canReviewSubmission } from './public/review-access.js';
 import { fieldReceipt } from './field-receipt.js';
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
 import { can } from './access.js';
 import { cents } from './commerce.js';
+import { siteManagementRoles } from './public/daily-site-report-format.js';
 const fail = (message, status = 400) => {
   throw Object.assign(Error(message), { status });
 };
@@ -39,7 +43,7 @@ export function attendanceVerificationBlock(
       ? record.work_date.toISOString().slice(0, 10)
       : String(record.work_date).slice(0, 10);
   if (date > today) return 'Future attendance cannot be verified yet.';
-  if (record.created_by === user.id)
+  if (!canReviewSubmission(user, record.created_by))
     return 'You recorded this attendance. A different authorized verifier assigned to this project must review it.';
   if (!can(user, 'verify:attendance'))
     return 'Your account needs the attendance verification permission and access to this project.';
@@ -195,14 +199,7 @@ export async function createLabour({ pool, memory }) {
         created_at: new Date().toISOString(),
       });
   }
-  const stages = async (db = pool) =>
-    db
-      ? (
-          await db.query(
-            'SELECT id,project_id,title,progress,actual_start,actual_finish FROM project_milestones',
-          )
-        ).rows
-      : memory.project_milestones || [];
+  const stages = (db = pool) => workStageCatalogue(db, memory);
   const iso = (v) => (v instanceof Date ? v.toISOString().slice(0, 10) : v);
   async function stageTag(worker, entry, work_date, db) {
     if (!['Present', 'Half day'].includes(entry.attendance_status))
@@ -220,9 +217,13 @@ export async function createLabour({ pool, memory }) {
       if (!stage) fail('Choose a stage working at this project on the attendance date');
       return { milestone_id: stage.id, stage_title: stage.title };
     }
-    if (eligible.length > 1)
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kathmandu' }).format(
+      new Date(),
+    );
+    const { preferred } = workStageOptions(eligible, work_date, { historical: work_date < today });
+    if (preferred.length > 1)
       fail('Multiple stages are running. Select the stage this worker worked on.');
-    return { milestone_id: eligible[0]?.id || null, stage_title: eligible[0]?.title || '' };
+    return { milestone_id: preferred[0]?.id || null, stage_title: preferred[0]?.title || '' };
   }
   async function persist() {
     if (local) {
@@ -309,8 +310,8 @@ export async function createLabour({ pool, memory }) {
             pool && payAccess && can(user, 'approve:payroll')
               ? (
                   await pool.query(
-                    "SELECT id,project_id,number,created_by_name,created_at FROM payroll_batches WHERE status='Pending' AND created_by IS DISTINCT FROM $1",
-                    [user.id],
+                    "SELECT id,project_id,number,created_by_name,created_at FROM payroll_batches WHERE status='Pending' AND ($2::boolean OR created_by IS DISTINCT FROM $1)",
+                    [user.id, canReviewOwnSubmissions(user)],
                   )
                 ).rows.filter((r) => allowed(r.project_id))
               : [];
@@ -359,7 +360,7 @@ export async function createLabour({ pool, memory }) {
         return transaction(found.worker_id, async (db) => {
           const record = (await rows('attendance', db)).find((a) => a.id === found.id);
           if (record.status !== 'Recorded') fail('Voided attendance cannot be verified', 409);
-          if (record.created_by === user.id)
+          if (!canReviewSubmission(user, record.created_by))
             fail('Another authorised user must verify this attendance', 403);
           const previous = record.verification_status || 'Legacy',
             version = Number(record.verification_version || 1);
@@ -510,6 +511,15 @@ export async function createLabour({ pool, memory }) {
         const code = existing?.code || '',
           name = txt(body.name, 'worker name', 100),
           trade = txt(body.trade, 'trade', 80);
+        const report_skill = body.report_skill ?? existing?.report_skill ?? '';
+        const report_gender = body.report_gender ?? existing?.report_gender ?? '';
+        const report_designation = body.report_designation ?? existing?.report_designation ?? '';
+        if (!['', 'Skilled', 'Unskilled'].includes(report_skill))
+          fail('Select a valid report skill');
+        if (!['', 'Male', 'Female', 'Other'].includes(report_gender))
+          fail('Select a valid report gender');
+        if (!['', ...siteManagementRoles].includes(report_designation))
+          fail('Select a valid site designation');
         const rate = payAccess
             ? money(cents(body.daily_rate ?? existing?.daily_rate ?? '0', 'daily wage'))
             : existing?.daily_rate || '0.00',
@@ -535,6 +545,9 @@ export async function createLabour({ pool, memory }) {
           code,
           name,
           trade,
+          report_skill,
+          report_gender,
+          report_designation,
           phone: String(body.phone || '').slice(0, 40),
           daily_rate: rate,
           overtime_rate: ot,

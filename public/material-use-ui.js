@@ -1,4 +1,4 @@
-import { formatQuantity } from './ui-utils.js';
+import { formatQuantity, statusBadge } from './ui-utils.js';
 
 const e = (v) =>
     String(v ?? '').replace(
@@ -13,54 +13,83 @@ export function selectMaterialUseProject(projectId) {
   selectedProject = projectId;
 }
 export async function loadMaterialUse(context) {
-  const { root, projects, api, modal, close, refresh, toast, enhanceDataTables, csrf, company } =
-    context;
+  const {
+    root,
+    projects,
+    projectId,
+    api,
+    modal,
+    close,
+    refresh,
+    toast,
+    enhanceDataTables,
+    csrf,
+    company,
+  } = context;
   if (!root) return;
   if (!projects.length) {
     root.innerHTML = '<p>No assigned projects.</p>';
     return;
   }
-  if (!projects.some((p) => p.id === selectedProject)) selectedProject = projects[0].id;
-  const project = selectedProject,
+  if (!projectId && !projects.some((p) => p.id === selectedProject))
+    selectedProject = projects[0].id;
+  const project = projectId || selectedProject,
     path = 'projects/' + encodeURIComponent(project) + '/material-use';
   try {
     const data = await api(path);
-    if (!root.isConnected || selectedProject !== project) return;
+    if (!root.isConnected || (!projectId && selectedProject !== project)) return;
     const table = (headers, rows) =>
       `<div class="table-wrap"><table><thead><tr>${headers.map((h) => `<th>${e(h)}</th>`).join('')}</tr></thead><tbody>${rows.join('') || `<tr><td colspan="${headers.length}">No records.</td></tr>`}</tbody></table></div>`;
-    root.innerHTML = `<section class="card"><div class="card-head"><div><h2>Site use & returns</h2><p>Issued stock remains accountable to the receiving team.</p></div><label class="field">Project<select id="use-project">${projects.map((p) => `<option value="${e(p.id)}" ${p.id === project ? 'selected' : ''}>${e(p.name)}</option>`).join('')}</select></label></div><div style="padding:0 20px 20px"><p class="accounts-note">Issuing material reduces the store balance. Record consumption and waste against the original issue, without deducting store stock a second time. Consumption, waste and returns reserve the reported quantity while awaiting independent review. Approval adds physically returned material back to available store stock.</p>${!data.enabled ? '<p class="summary-note">Recording site use requires PostgreSQL.</p>' : ''}${data.legacy_returns ? `<p class="summary-note">${data.legacy_returns} earlier unlinked return(s) remain in the stock ledger. Legacy issue balances must be reconciled to physically counted team stock before new use or returns. Legacy accounted quantities are unclassified; they are not asserted to be consumed or wasted.</p>` : ''}${table(
+    const eventTable = (events) =>
+      table(
+        [
+          'Date / reference',
+          'Issue / material',
+          'Type / quantity',
+          'Status / work package',
+          'Notes / recorded by',
+          'Review / correction',
+        ],
+        events
+          .sort(
+            (a, b) =>
+              new Date(b.reviewed_at || b.created_at) - new Date(a.reviewed_at || a.created_at),
+          )
+          .map((v) => {
+            const i = data.issues.find((i) => i.id === v.issue_id),
+              p = data.packages.find((p) => p.id === v.cost_code_id);
+            return `<tr data-record-id="${e(v.id)}"><td>${e(day(v.event_date))}<br><small>${e(v.reference)}</small></td><td>${e(i?.reference)}<br>${e(i?.material_name)}</td><td>${e(v.type)}<br>${q(v.quantity)} ${e(i?.unit)}</td><td>${statusBadge(v.status, true)}${p ? '<br>' + e(p.code + ' · ' + p.name) : ''}</td><td>${e(v.note)}<br><small>${e(v.created_by_name)}${v.reviewed_by_name ? ' · Reviewed by ' + e(v.reviewed_by_name) : ''}</small>${v.review_note ? '<br>' + e(v.review_note) : ''}</td><td>${v.can_review ? `<button class="btn" data-use-action="approve:${e(v.id)}">Approve</button> <button class="linkbutton" data-use-action="reject:${e(v.id)}">Reject</button>` : ''}${v.can_cancel ? `<button class="linkbutton" data-use-action="cancel:${e(v.id)}">Cancel submission</button>` : ''}${v.can_reverse ? `<button class="linkbutton" data-use-action="reverse:${e(v.id)}">Reverse / correct</button>` : ''}</td></tr>`;
+          }),
+      );
+    root.innerHTML = `<section class="card"><div class="card-head"><div><h2>Site use & returns</h2><p>Issued stock remains accountable to the receiving team.</p></div>${projectId ? '' : `<label class="field">Project<select id="use-project">${projects.map((p) => `<option value="${e(p.id)}" ${p.id === project ? 'selected' : ''}>${e(p.name)}</option>`).join('')}</select></label>`}</div><div style="padding:0 20px 20px"><p class="accounts-note">Issuing material reduces the store balance. Record consumption and waste against the original issue, without deducting store stock a second time. Consumption, waste and returns reserve the reported quantity while awaiting review. Approval adds physically returned material back to available store stock.</p>${!data.enabled ? '<p class="summary-note">Recording site use requires PostgreSQL.</p>' : ''}${data.legacy_returns ? `<p class="summary-note">${data.legacy_returns} earlier unlinked return(s) remain in the stock ledger. Legacy issue balances must be reconciled to physically counted team stock before new use or returns. Legacy accounted quantities are unclassified; they are not asserted to be consumed or wasted.</p>` : ''}${table(
       [
         'Issue / date',
         'Material / team',
         'Issued',
-        'Used / pending',
-        'Approved / pending waste',
-        'Returned / pending',
+        'Consumption',
+        'Waste',
+        'Returns',
         'Legacy accounted',
-        'Unaccounted held',
+        'Team stock to account for',
         'Action',
       ],
       data.issues.map(
         (i) =>
-          `<tr><td>${e(i.reference)}<br><small>${e(day(i.transaction_date))}</small></td><td>${e(i.material_name)} · ${e(i.unit)}<br>${e(i.party || 'Legacy recipient not recorded')}</td><td>${q(i.issued)}</td><td>${q(i.consumed)} / ${q(i.pending_consumption)}</td><td>${q(i.approved_waste)} / ${q(i.pending_waste)}</td><td>${q(i.returned)} / ${q(i.pending_return)}</td><td>${q(i.legacy_accounted)}</td><td>${i.tracked ? q(i.held) : 'Legacy: not reconciled'}</td><td>${i.tracked && (data.can_record || data.can_return) && Number(i.held) > 0 ? `<button class="linkbutton" data-use-issue="${e(i.id)}">Record use / return</button>` : ''}${i.can_baseline ? `<button class="linkbutton" data-use-baseline="${e(i.id)}">Reconcile opening</button>` : ''}</td></tr>`,
+          `<tr><td>${e(i.reference)}<br><small>${e(day(i.transaction_date))}</small></td><td>${e(i.material_name)} · ${e(i.unit)}<br>${e(i.party || 'Legacy recipient not recorded')}</td><td>${q(i.issued)}</td>${[
+            [i.consumed, i.pending_consumption],
+            [i.approved_waste, i.pending_waste],
+            [i.returned, i.pending_return],
+          ]
+            .map(
+              ([recorded, pending]) =>
+                `<td><strong>${q(recorded)} recorded</strong>${Number(pending) > 0 ? `<small>${q(pending)} awaiting review</small>` : ''}</td>`,
+            )
+            .join(
+              '',
+            )}<td>${q(i.legacy_accounted)}</td><td>${i.tracked ? q(i.held) : 'Legacy: not reconciled'}</td><td>${i.tracked && (data.can_record || data.can_return) && Number(i.held) > 0 ? `<button class="btn" data-use-issue="${e(i.id)}">Record use / return</button>` : ''}${i.can_baseline ? `<button class="linkbutton" data-use-baseline="${e(i.id)}">Reconcile opening</button>` : ''}</td></tr>`,
       ),
-    )}<details open><summary>Use, waste and return history</summary>${table(
-      [
-        'Date / reference',
-        'Issue / material',
-        'Type / quantity',
-        'Status / work package',
-        'Notes / recorded by',
-        'Review / correction',
-      ],
-      data.events
-        .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
-        .map((v) => {
-          const i = data.issues.find((i) => i.id === v.issue_id),
-            p = data.packages.find((p) => p.id === v.cost_code_id);
-          return `<tr data-record-id="${e(v.id)}"><td>${e(day(v.event_date))}<br><small>${e(v.reference)}</small></td><td>${e(i?.reference)}<br>${e(i?.material_name)}</td><td>${e(v.type)}<br>${q(v.quantity)} ${e(i?.unit)}</td><td>${e(v.status)}${p ? '<br>' + e(p.code + ' · ' + p.name) : ''}</td><td>${e(v.note)}<br><small>${e(v.created_by_name)}${v.reviewed_by_name ? ' · Reviewed by ' + e(v.reviewed_by_name) : ''}</small>${v.review_note ? '<br>' + e(v.review_note) : ''}</td><td>${v.can_review ? `<button class="linkbutton" data-use-action="approve:${e(v.id)}">Approve</button> <button class="linkbutton" data-use-action="reject:${e(v.id)}">Reject</button>` : ''}${v.can_cancel ? `<button class="linkbutton" data-use-action="cancel:${e(v.id)}">Cancel submission</button>` : ''}${v.can_reverse ? `<button class="linkbutton" data-use-action="reverse:${e(v.id)}">Reverse / correct</button>` : ''}</td></tr>`;
-        }),
-    )}</details><details><summary>Review and correction activity</summary>${table(
+    )}<h3 class="material-work-heading">Awaiting review</h3>${eventTable(data.events.filter((event) => event.status === 'Pending'))}
+    <details class="material-work-history"><summary>Reviewed use, waste and returns</summary>${eventTable(data.events.filter((event) => event.status !== 'Pending'))}</details><details><summary>Review and correction activity</summary>${table(
       ['When', 'Action', 'User', 'Note'],
       data.history
         .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
@@ -70,10 +99,10 @@ export async function loadMaterialUse(context) {
         ),
     )}</details><p class="accounts-note">Quantities use each item’s existing unit; units are never added together. This does not post financial expenses or calculate inventory valuation. Use Project stock transfers for dispatch and destination-confirmed receipts.</p></div></section>`;
     enhanceDataTables?.({ root, csrf, company, page: 'Site material use', toast });
-    root.querySelector('#use-project').onchange = (event) => {
+    root.querySelector('#use-project')?.addEventListener('change', (event) => {
       selectedProject = event.target.value;
       loadMaterialUse(context);
-    };
+    });
     const form = (title, body, save) => {
       modal(
         `<form id="material-use-form"><div class="modal-header"><h2>${e(title)}</h2><button type="button" data-close>×</button></div><div class="form-grid">${body}</div><p class="form-error" role="alert"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn">Save</button></div></form>`,

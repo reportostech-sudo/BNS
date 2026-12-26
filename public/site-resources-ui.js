@@ -1,3 +1,5 @@
+import { workStageOptions } from './work-stage-selection.js';
+import { canReviewSubmission } from './review-access.js';
 import { addPartyLookup } from './party-picker.js';
 let equipmentRecordOpener = null;
 export function openEquipmentRecord(id) {
@@ -7,15 +9,17 @@ import {
   procurementView,
   bindProcurement,
   storeRequestsView,
-} from './procurement-ui.js?v=procurement-nav1';
-import { loadMaterialTransfers } from './material-transfers-ui.js?v=transfercorrection1';
-import { loadMaterialUse, selectMaterialUseProject } from './material-use-ui.js?v=materialreviews1';
+  latestRequestUpdate,
+} from './procurement-ui.js?v=running-packages1';
+import { loadMaterialTransfers } from './material-transfers-ui.js?v=own-review1';
+import { loadMaterialUse, selectMaterialUseProject } from './material-use-ui.js?v=own-review1';
 import {
   purposeOptions,
   equipmentBillingPanel,
   bindEquipmentBillingPanel,
 } from './equipment-work-ui.js?v=office-equipment1';
 import { maintenanceHistory, bindMaintenance } from './maintenance-ui.js?v=maintenance-history1';
+import { insuranceClaimsPanel, bindInsuranceClaims } from './equipment-insurance-ui.js';
 import {
   escapeHtml as e,
   formatNpr,
@@ -59,7 +63,16 @@ export function selectMaterialSection(section, projectId) {
 }
 const equipmentLocationName = (projects, id, fallback = '') =>
   id === null ? 'Head Office' : projects.find((project) => project.id === id)?.name || fallback;
-export function siteResourcesView({ page, records, projects, can, user, procurement = {} }) {
+export function siteResourcesView({
+  page,
+  records,
+  projects,
+  can,
+  user,
+  procurement = {},
+  materialSection,
+  projectId,
+}) {
   const materials = records.materials || [],
     transactions = records.material_transactions || [],
     stockCounts = records.material_stock_counts || [],
@@ -68,34 +81,50 @@ export function siteResourcesView({ page, records, projects, can, user, procurem
     fuelRequests = records.equipment_fuel_requests || [],
     cost = records.can_view_cost;
   if (page === 'Materials') {
-    const low = materials.filter((m) => Number(m.stock) < Number(m.minimum)),
-      value = materials.reduce(
-        (n, m) =>
-          n +
-          Number(m.stock) *
-            Number(
-              transactions
-                .filter((t) => t.material_id === m.id && Number(t.unit_rate) > 0)
-                .sort((a, b) => d(b.transaction_date).localeCompare(d(a.transaction_date)))[0]
-                ?.unit_rate || 0,
-            ),
-        0,
-      );
+    const low = materials.filter((m) => Number(m.stock) < Number(m.minimum));
+    const materialNames = new Map(materials.map((material) => [material.id, material.name]));
     const stockRows = materials.map(
       (m) =>
-        `<tr data-record-id="${e(m.id)}"><td><strong>${e(m.name)}</strong><small>${e(m.category)}${m.specification ? ' · ' + e(m.specification) : ''}</small></td><td>${e(projects.find((p) => p.id === m.project_id)?.name)}</td><td>${e(m.store_location)}</td><td><strong>${formatQuantity(m.stock)} ${e(m.unit)}</strong><small>Opening ${formatQuantity(m.opening_stock)} · Minimum ${formatQuantity(m.minimum)}</small></td><td>${pill(Number(m.stock) < Number(m.minimum) ? 'Low stock' : 'Available')}</td><td>${can('create:materials') ? `<button class="linkbutton" data-stock-move="${m.id}">Record movement</button>` : ''}</td></tr>`,
+        `<tr data-record-id="${e(m.id)}"><td><strong>${e(m.name)}</strong><small>${e(m.category)}${m.specification ? ' · ' + e(m.specification) : ''}</small></td><td>${e(projects.find((p) => p.id === m.project_id)?.name)}</td><td>${e(m.store_location)}</td><td><strong>${formatQuantity(m.stock)} ${e(m.unit)}</strong><small>Opening ${formatQuantity(m.opening_stock)} · Minimum ${formatQuantity(m.minimum)}</small></td><td>${pill(Number(m.stock) < Number(m.minimum) ? 'Low stock' : 'Available')}</td><td>${can('create:materials') ? `<button class="btn secondary" data-stock-move="${m.id}">Record receipt / adjustment</button>` : ''}</td></tr>`,
     );
     const txRows = [...transactions]
-      .sort(
-        (a, b) =>
-          d(b.transaction_date).localeCompare(d(a.transaction_date)) ||
-          String(b.created_at).localeCompare(String(a.created_at)),
+      .sort((a, b) =>
+        String(b.created_at || b.transaction_date).localeCompare(
+          String(a.created_at || a.transaction_date),
+        ),
       )
       .map((t) => {
         const m = materials.find((x) => x.id === t.material_id);
-        return `<tr><td>${d(t.transaction_date)}<small>${e(t.reference)}</small></td><td><strong>${e(m?.name)}</strong><small>${e(projects.find((p) => p.id === t.project_id)?.name)}</small></td><td>${pill(t.type)}</td><td>${formatQuantity(t.quantity)} ${e(m?.unit)}</td>${cost ? `<td>${cash(t.unit_rate)}<small>${cash(Number(t.quantity) * Number(t.unit_rate))} total</small></td>` : ''}<td>${e(t.party || t.destination || '—')}<small>${e(t.remarks || '')}</small></td><td>${e(t.created_by_name)}<small>${new Date(t.created_at).toLocaleString('en-GB')}</small></td></tr>`;
+        return `<tr data-record-id="${e(t.id)}"><td>${d(t.transaction_date)}<small>${e(t.reference)}</small></td><td><strong>${e(m?.name)}</strong><small>${e(projects.find((p) => p.id === t.project_id)?.name)}</small></td><td>${pill(t.type)}</td><td>${formatQuantity(t.quantity)} ${e(m?.unit)}</td>${cost ? `<td>${cash(t.unit_rate)}<small>${cash(Number(t.quantity) * Number(t.unit_rate))} total</small></td>` : ''}<td>${e(t.party || t.destination || '—')}<small>${e(t.remarks || '')}</small></td><td>${e(t.created_by_name)}<small>${new Date(t.created_at).toLocaleString('en-GB')}</small></td></tr>`;
       });
-    const stockView = `<div class="page-heading"><div><h1>Site material stock</h1><p class="sub">Track receipts, issues, physical returns and transfers by their stock reference.</p></div><div class="actions">${['create:materials', 'record:material_use', 'manage:material_use'].some((p) => can(p)) ? '<button class="btn secondary" id="open-site-use">Site use & returns</button>' : ''}${can('create:materials') ? '<button class="btn secondary" id="open-transfers">Project transfers</button><button class="btn secondary" id="new-stock-movement">Record movement</button><button class="btn" id="new-material">+ Add stock item</button>' : ''}</div></div><div class="resource-stats"><article><span>Stock items</span><b>${materials.length}</b><small>Across ${new Set(materials.map((m) => m.project_id)).size} sites</small></article><article class="${low.length ? 'alert' : ''}"><span>Below minimum</span><b>${low.length}</b><small>Needs purchasing or transfer</small></article><article><span>Movements</span><b>${transactions.length}</b><small>Receipts, issues and adjustments</small></article>${cost ? `<article><span>Estimated stock value</span><b>${cash(value)}</b><small>Using latest recorded rates</small></article>` : ''}</div><div class="resource-grid"><section class="card"><div class="card-head"><div><h2>Current site balances</h2><p>Calculated from opening stock and every recorded movement</p></div></div>${table(['Material', 'Project', 'Store / yard', 'Balance', 'Health', ''], stockRows, 'No stock items are registered.')}</section><section class="card"><div class="card-head"><div><h2>Stock movement ledger</h2><p>Who recorded each movement, when and against which reference</p></div></div>${table(['Date / reference', 'Material / project', 'Movement', 'Quantity', ...(cost ? ['Rate / value'] : []), 'Party / destination', 'Recorded by'], txRows, 'No stock movements have been recorded.')}</section></div>${['create:materials', 'record:material_use', 'manage:material_use'].some((p) => can(p)) ? '<section id="material-use-host" tabindex="-1" aria-live="polite">Loading site use…</section>' : ''}${can('create:materials') ? '<section id="material-transfers-host" aria-live="polite">Loading transfers…</section>' : ''}`;
+    const stockView = (section) => {
+      const stock = section === 'stock';
+      return `<section class="card"><div class="card-head"><div><h2>${stock ? 'Current stock balances' : 'Stock movement ledger'}</h2>
+        <p>${stock ? 'Available quantities by store or yard.' : 'Receipts, issues, physical returns and adjustments. Latest recorded first.'}</p></div>
+        ${can('create:materials') ? `<div class="actions"><button class="btn secondary" id="new-stock-movement">Record receipt / adjustment</button>${stock ? '<button class="btn" id="new-material">Add stock item</button>' : ''}</div>` : ''}
+        </div>${
+          stock
+            ? table(
+                ['Material', 'Project', 'Store / yard', 'Balance', 'Health', 'Actions'],
+                stockRows,
+                'No stock items are registered.',
+              )
+            : table(
+                [
+                  'Date / reference',
+                  'Material / project',
+                  'Movement',
+                  'Quantity',
+                  ...(cost ? ['Rate / value'] : []),
+                  'Party / destination',
+                  'Recorded by',
+                ],
+                txRows,
+                'No stock movements have been recorded.',
+              )
+        }
+      </section>`;
+    };
     const countRows = [...stockCounts]
       .sort((a, b) => String(b.submitted_at).localeCompare(String(a.submitted_at)))
       .map((row) => {
@@ -130,62 +159,176 @@ export function siteResourcesView({ page, records, projects, can, user, procurem
         return `<tr data-record-id="${e(r.id)}"><td><strong>${e(machine?.name || 'Equipment')}</strong><small>${e(machine?.registration)}</small></td><td>${e(equipmentLocationName(projects, r.project_id))}</td><td>${formatQuantity(r.approved_quantity)} L</td><td>${e(r.purpose)}<small>${e(r.requested_by_name)}</small></td><td>${action}</td></tr>`;
       });
     const refillView = `<section class="card"><div class="card-head"><div><h2>Site fuel stock</h2><p>Available litres and reorder levels by project and drum.</p></div><button class="btn" id="new-fuel-drum">+ Add fuel drum</button></div>${table(['Project', 'Drum / fuel', 'Available', 'Minimum', 'Action'], fuelRows, 'No fuel drums are registered.')}</section><section class="card"><div class="card-head"><div><h2>Approved equipment refills</h2><p>Record fuel issued from a drum at the same site.</p></div></div>${table(['Equipment', 'Project', 'Approved litres', 'Request', 'Action'], refillRows, 'No approved requests are awaiting refill.')}</section>`;
-    const tabs = [
-      ['stock', 'Site & office stock'],
+    const reviewRequests = (procurement.requests || []).filter((request) =>
+      ['Pending', 'Pending Verification', 'Head Office Review'].includes(request.status),
+    );
+    const openOrders = (procurement.purchase_orders || []).filter(
+      (order) => order.status === 'Issued',
+    );
+    const procurementAccess = [
+      'create:procurement',
+      'verify:procurement',
+      'approve:procurement',
+      'issue:purchase_orders',
+      'receive:goods',
+      'manage:sourcing',
+      'approve:sourcing',
+    ].some(can);
+    const workflow = [
+      ...(procurementAccess
+        ? [
+            ['requests', 'Request & approve'],
+            ['orders', 'Source & order'],
+            ['receipts', 'Receive delivery'],
+          ]
+        : []),
       ...(procurement.can_request_store ||
       procurement.can_issue_store ||
       ['create:materials', 'record:material_use', 'manage:material_use'].some(can)
-        ? [['store', 'Stock requests for work']]
-        : []),
-      ...([
-        'create:procurement',
-        'verify:procurement',
-        'approve:procurement',
-        'issue:purchase_orders',
-        'receive:goods',
-      ].some(can)
-        ? [
-            ['requests', 'Requests & approval'],
-            ['orders', 'Purchase & delivery'],
-            ['receipts', 'Receive & verify'],
-          ]
+        ? [['store', 'Stock issue']]
         : []),
       ...(['create:materials', 'record:material_use', 'manage:material_use'].some(can)
-        ? [['use', 'Issues & site use']]
+        ? [['use', 'Record use & returns']]
         : []),
-      ...(can('create:materials') ? [['fuel', 'Equipment refills']] : []),
+    ];
+    const tools = [
+      ['stock', 'Stock balances'],
       ['ledger', 'Stock ledger'],
       ...(['record:stock_counts', 'approve:stock_counts'].some(can)
         ? [
             [
               'counts',
-              `Physical counts${stockCounts.filter((row) => row.status === 'Pending').length ? ' ' + stockCounts.filter((row) => row.status === 'Pending').length : ''}`,
+              `Physical counts${stockCounts.some((row) => row.status === 'Pending') ? ' ' + stockCounts.filter((row) => row.status === 'Pending').length : ''}`,
             ],
           ]
         : []),
-      ...(can('create:materials') ? [['transfers', 'Site transfers']] : []),
+      ...(can('create:materials')
+        ? [
+            ['transfers', 'Site transfers'],
+            ['fuel', 'Equipment refills'],
+          ]
+        : []),
     ];
-    if (!tabs.some(([key]) => key === materialTab)) materialTab = 'stock';
+    const tabs = [...workflow, ...tools];
+    const desired = materialSection ?? materialTab;
+    const active = tabs.some(([key]) => key === desired) ? desired : 'stock';
     const section = {
       requests: 'Material requests',
       orders: 'Purchase orders',
       receipts: 'Goods receipts',
-    }[materialTab];
+    }[active];
     const panel =
-      materialTab === 'store'
+      active === 'store'
         ? storeRequestsView({ records: procurement, projects, materials, user })
         : section
-          ? procurementView({ records: procurement, projects, materials, user, section })
-          : materialTab === 'use'
+          ? procurementView({
+              records: procurement,
+              projects,
+              materials,
+              user,
+              section,
+              showSourcingQueue: active === 'orders',
+            })
+          : active === 'use'
             ? '<section id="material-use-host" tabindex="-1">Loading site use…</section>'
-            : materialTab === 'counts'
+            : active === 'counts'
               ? countsView
-              : materialTab === 'transfers'
+              : active === 'transfers'
                 ? '<section id="material-transfers-host">Loading transfers…</section>'
-                : materialTab === 'fuel'
+                : active === 'fuel'
                   ? refillView
-                  : stockView;
-    return `<div class="materials-workspace" data-material-section="${materialTab}"><div class="page-heading"><div><h1>Materials & site store</h1><p class="sub">Site demand, purchasing, delivery and accountable use.</p></div></div><div class="resource-stats"><article role="button" tabindex="0" class="material-stat-link" data-material-details="stock" aria-label="View stock items details"><span>Stock items</span><b>${materials.length}</b><small>Across assigned sites</small><span class="material-stat-hint" aria-hidden="true">View details →</span></article><article role="button" tabindex="0" class="material-stat-link" data-material-details="low" aria-label="View below minimum details"><span>Below minimum</span><b>${low.length}</b><small>Purchase or transfer needed</small><span class="material-stat-hint" aria-hidden="true">View details →</span></article><article role="button" tabindex="0" class="material-stat-link" data-material-details="review" aria-label="View awaiting review details"><span>Awaiting review</span><b>${(procurement.requests || []).filter((r) => r.status === 'Pending').length}</b><small>Material requests</small><span class="material-stat-hint" aria-hidden="true">View details →</span></article><article role="button" tabindex="0" class="material-stat-link" data-material-details="delivery" aria-label="View awaiting delivery details"><span>Awaiting delivery</span><b>${(procurement.purchase_orders || []).filter((o) => o.status === 'Issued').length}</b><small>Open purchase orders</small><span class="material-stat-hint" aria-hidden="true">View details →</span></article></div><label class="mobile-section-picker">Material section<select id="material-section-picker">${tabs.map(([key, label]) => `<option value="${key}" ${key === materialTab ? 'selected' : ''}>${label}</option>`).join('')}</select></label><nav class="material-tabs" aria-label="Material workflow">${tabs.map(([key, label]) => `<button type="button" data-material-tab="${key}" aria-pressed="${key === materialTab}">${label}</button>`).join('')}</nav><div id="material-panel">${panel}</div></div>`;
+                  : stockView(active);
+    const recent = projectId
+      ? [
+          ...(procurement.requests || []).map((row) => ({
+            title: row.item_description,
+            detail: row.request_no + ' · ' + row.status,
+            time: latestRequestUpdate(row),
+            section: 'requests',
+            id: row.id,
+          })),
+          ...(procurement.purchase_orders || []).map((row) => ({
+            title: 'Purchase order ' + row.po_no,
+            detail: row.supplier_name + ' · ' + row.status,
+            time: row.balance_closed_at || row.issued_at || row.po_date,
+            section: 'orders',
+            id: row.id,
+          })),
+          ...(procurement.goods_receipts || []).map((row) => ({
+            title: 'Goods receipt ' + row.grn_no,
+            detail: materialNames.get(row.material_id) || row.store_location,
+            time: row.received_at || row.receipt_date,
+            section: 'receipts',
+            id: row.id,
+          })),
+          ...(procurement.store_requests || []).map((row) => ({
+            title: 'Stock request ' + row.request_no,
+            detail: row.status,
+            time: row.decided_at || row.created_at || row.request_date,
+            section: 'store',
+            id: row.id,
+          })),
+          ...(records.material_use_events || []).map((row) => ({
+            title: 'Site use · ' + row.type,
+            detail: row.reference + ' · ' + row.status,
+            time: row.reviewed_at || row.created_at || row.event_date,
+            section: 'use',
+            id: row.id,
+          })),
+          ...stockCounts.map((row) => ({
+            title: 'Stock count ' + row.count_no,
+            detail: row.status,
+            time: row.reviewed_at || row.submitted_at || row.counted_date,
+            section: 'counts',
+            id: row.id,
+          })),
+          ...transactions
+            .filter((row) => !row.reference?.startsWith('GRN:'))
+            .map((row) => ({
+              title: row.type + ' · ' + (materialNames.get(row.material_id) || 'Material'),
+              detail: row.reference,
+              time: row.created_at || row.transaction_date,
+              section: 'ledger',
+              id: row.id,
+            })),
+        ]
+          .filter((row) => row.time && tabs.some(([key]) => key === row.section))
+          .sort((a, b) => String(b.time).localeCompare(String(a.time)))
+          .slice(0, 3)
+      : [];
+    const stat = (key, title, count, detail) =>
+      `<button type="button" class="material-stat-link" data-material-details="${key}" aria-label="View ${title.toLowerCase()} details"><span>${title}</span><b>${count}</b><small>${detail}</small></button>`;
+    const tabButton = ([key, label]) =>
+      `<button type="button" data-material-tab="${key}" aria-pressed="${key === active}">${label}</button>`;
+    const options = (items) =>
+      items
+        .map(
+          ([key, label]) =>
+            `<option value="${key}" ${key === active ? 'selected' : ''}>${label}</option>`,
+        )
+        .join('');
+    return `<div class="materials-workspace" data-material-section="${active}">
+      ${projectId ? '' : '<div class="page-heading"><div><h1>Materials & site store</h1><p class="sub">Site demand, purchasing, delivery and accountable use.</p></div></div>'}
+      ${
+        recent.length
+          ? `<section class="project-material-updates card"><h3>Latest material updates</h3><ul>${recent
+              .map(
+                (row) =>
+                  `<li><button type="button" class="linkbutton" data-material-update="${e(row.section)}" data-material-record="${e(row.id)}">${e(row.title)}</button><span>${e(row.detail)}</span><time datetime="${e(row.time)}">${e(d(row.time))}</time></li>`,
+              )
+              .join('')}</ul></section>`
+          : ''
+      }
+      <label class="mobile-section-picker">Material section<select id="material-section-picker">
+        ${workflow.length ? `<optgroup label="Material workflow">${options(workflow)}</optgroup>` : ''}
+        <optgroup label="Stock controls">${options(tools)}</optgroup>
+      </select></label>
+      <nav class="material-tabs" aria-label="Material workflow and stock controls">
+        ${workflow.length ? `<div class="material-tab-group" role="group" aria-label="Material workflow">${workflow.map(tabButton).join('')}</div>` : ''}
+        <div class="material-tab-group" role="group" aria-label="Stock controls">${tools.map(tabButton).join('')}</div>
+      </nav>
+      ${projectId ? '' : `<div class="resource-stats material-stats">${stat('stock', 'Stock items', materials.length, 'Across assigned sites')}${stat('low', 'Below minimum', low.length, 'Purchase or transfer needed')}${procurementAccess ? stat('review', 'Awaiting review', reviewRequests.length, 'Material requests') + stat('delivery', 'Awaiting delivery', openOrders.length, 'Open purchase orders') : ''}</div>`}
+      <div id="material-panel">${panel}</div></div>`;
   }
   const approvedLogs = logs.filter((l) => (l.approval_status || 'Approved') === 'Approved'),
     inhouse = equipment.filter((x) => x.ownership === 'In-house').length,
@@ -215,7 +358,7 @@ export function siteResourcesView({ page, records, projects, can, user, procurem
         review =
           (l.approval_status || 'Approved') === 'Pending' &&
           can('approve:equipment_logs') &&
-          l.created_by !== user?.id
+          canReviewSubmission(user, l.created_by)
             ? `<div class="log-review"><button class="linkbutton" data-log-review="${l.id}:Approved">Approve</button><button class="linkbutton danger" data-log-review="${l.id}:Rejected">Reject</button></div>`
             : '';
       return `<tr><td>${d(l.log_date)}<small>${e(l.reference)}</small></td><td><strong>${e(x?.name || l.equipment_name)}</strong><small>${e(equipmentLocationName(projects, l.project_id))}</small></td><td>${pill(l.status)}<small>${pill(l.approval_status || 'Approved')}</small>${review}</td><td>${e(l.opening_meter)} → ${e(l.closing_meter)} ${e(x?.meter_unit)}<small>${Number(l.closing_meter) - Number(l.opening_meter)} used</small></td><td>${formatQuantity(l.fuel_quantity)} L<small>${e(l.operator_name || 'No operator')}</small></td>${cost ? `<td>${cash(Number(l.fuel_cost) + Number(l.rental_charge) + Number(l.maintenance_cost))}<small>Income ${cash(l.rental_income)} · Fuel ${cash(l.fuel_cost)} · Hire ${cash(l.rental_charge)} · Repair ${cash(l.maintenance_cost)}</small></td>` : ''}<td>${e(l.work_description || '—')}<small>Stage: ${e(l.stage_title || 'Not tagged')}</small><small>Submitted by ${e(l.created_by_name)}</small>${l.reviewed_by_name ? `<small>${e(l.approval_status)} by ${e(l.reviewed_by_name)}</small>` : ''}${l.rejection_reason ? `<small>${e(l.rejection_reason)}</small>` : ''}</td></tr>`;
@@ -239,7 +382,12 @@ export function bindSiteResources({
   company,
   procurement = {},
   openWorkBill,
+  projectId,
+  transferProjects = projects,
+  onMaterialSection,
 }) {
+  const materialSection =
+    document.querySelector('[data-material-section]')?.dataset.materialSection;
   if (page === 'Materials')
     document.querySelectorAll('[data-material-details]').forEach((card) => {
       const open = () => {
@@ -265,7 +413,7 @@ export function bindSiteResources({
           );
         } else if (kind === 'review') {
           const selected = (procurement.requests || []).filter((r) =>
-            ['Pending Verification', 'Head Office Review'].includes(r.status),
+            ['Pending', 'Pending Verification', 'Head Office Review'].includes(r.status),
           );
           title = 'Material requests awaiting review';
           heads = [
@@ -312,51 +460,27 @@ export function bindSiteResources({
         });
       };
       card.onclick = open;
-      card.onkeydown = (event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault();
-          open();
-        }
-      };
     });
-  document.querySelector('#material-section-picker')?.addEventListener('change', (event) => {
-    materialTab = event.target.value;
-    refresh();
+  const changeMaterialSection = (section) => {
+    if (onMaterialSection) return onMaterialSection(section);
+    materialTab = section;
+    return refresh();
+  };
+  document.querySelector('#material-section-picker')?.addEventListener('change', async (event) => {
+    await changeMaterialSection(event.target.value);
+    document.querySelector('#material-section-picker')?.focus({ preventScroll: true });
   });
   document.querySelectorAll('[data-material-tab]').forEach(
     (button) =>
-      (button.onclick = () => {
-        materialTab = button.dataset.materialTab;
-        refresh();
+      (button.onclick = async () => {
+        await changeMaterialSection(button.dataset.materialTab);
+        document
+          .querySelector('[data-material-tab][aria-pressed="true"]')
+          ?.focus({ preventScroll: true });
       }),
   );
   if (page === 'Materials') {
-    document
-      .querySelector('[data-material-tab][aria-pressed="true"]')
-      ?.scrollIntoView({ block: 'nearest', inline: 'center' });
-    const panel = document.querySelector('#material-panel');
-    if (['stock', 'ledger'].includes(materialTab)) {
-      panel?.querySelector('.page-heading')?.remove();
-      panel?.querySelector('.resource-stats')?.remove();
-      const cards = panel?.querySelectorAll('.resource-grid>section');
-      cards?.forEach((card, index) => {
-        if (index !== (materialTab === 'stock' ? 0 : 1)) card.remove();
-      });
-      panel
-        ?.querySelectorAll('#material-use-host,#material-transfers-host')
-        .forEach((node) => node.remove());
-      const head = panel?.querySelector('.card-head');
-      if (head && can('create:materials'))
-        head.insertAdjacentHTML(
-          'beforeend',
-          '<div class="actions"><button class="btn secondary" id="new-stock-movement">Stock adjustment / receipt</button>' +
-            (materialTab === 'stock'
-              ? '<button class="btn" id="new-material">+ Stock item</button>'
-              : '') +
-            '</div>',
-        );
-    }
-    if (['requests', 'orders', 'receipts', 'store'].includes(materialTab))
+    if (['requests', 'orders', 'receipts', 'store'].includes(materialSection))
       bindProcurement({
         records: procurement,
         projects,
@@ -371,23 +495,12 @@ export function bindSiteResources({
         toast,
       });
   }
-  document
-    .querySelector('#open-transfers')
-    ?.addEventListener('click', () =>
-      document
-        .querySelector('#material-transfers-host')
-        ?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
-    );
-  document.querySelector('#open-site-use')?.addEventListener('click', () => {
-    const host = document.querySelector('#material-use-host');
-    host?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    host?.focus({ preventScroll: true });
-  });
   let pageReady;
-  if (page === 'Materials' && materialTab === 'transfers' && can('create:materials'))
+  if (page === 'Materials' && materialSection === 'transfers' && can('create:materials'))
     pageReady = loadMaterialTransfers({
       root: document.querySelector('#material-transfers-host'),
-      projects,
+      projects: transferProjects,
+      projectId,
       api,
       modal,
       close,
@@ -398,10 +511,11 @@ export function bindSiteResources({
       company,
     });
 
-  if (page === 'Materials' && materialTab === 'use')
+  if (page === 'Materials' && materialSection === 'use')
     pageReady = loadMaterialUse({
       root: document.querySelector('#material-use-host'),
       projects,
+      projectId,
       api,
       modal,
       close,
@@ -414,16 +528,30 @@ export function bindSiteResources({
   const fuelRequests = records.equipment_fuel_requests || [];
   if (page === 'Equipment') {
     const grid = document.querySelector('.resource-grid');
-    if (typeof grid?.insertAdjacentHTML === 'function')
+    if (typeof grid?.insertAdjacentHTML === 'function') {
+      grid.insertAdjacentHTML('beforebegin', insuranceClaimsPanel({ records, projects, table }));
       grid.insertAdjacentHTML('beforebegin', equipmentRequestsPanel({ records, projects, can }));
-    document.querySelectorAll('.resource-grid').forEach(labelEquipmentTables);
-    enhanceDataTables?.({
-      root: document.querySelector('.equipment-request-panel'),
-      csrf,
-      company,
-      page: 'Site machine requests',
+    }
+    const insurance = document.querySelector('[data-insurance-claims]');
+    bindInsuranceClaims({
+      root: insurance,
+      records,
+      api,
+      modal,
+      close,
+      refresh,
       toast,
     });
+    document.querySelectorAll('.resource-grid').forEach(labelEquipmentTables);
+    for (const [root, title] of [
+      [insurance, 'Insurance claims'],
+      [
+        document.querySelector('.equipment-request-panel:not([data-insurance-claims])'),
+        'Site machine requests',
+      ],
+    ]) {
+      if (root) enhanceDataTables?.({ root, csrf, company, page: title, toast });
+    }
   }
   const submit = (form, path, message, method = 'POST') => {
     form.onsubmit = async (ev) => {
@@ -460,12 +588,14 @@ export function bindSiteResources({
       project = form.elements.project_id,
       stage = form.elements.milestone_id,
       drawStages = () => {
-        const stages = (records.equipment_stages || []).filter(
-          (item) => item.project_id === project.value,
+        const { stages, preferred } = workStageOptions(
+          (records.equipment_stages || []).filter((item) => item.project_id === project.value),
+          siteToday(),
         );
         stage.innerHTML =
           '<option value="">Not tied to a stage</option>' +
           stages.map((item) => `<option value="${e(item.id)}">${e(item.title)}</option>`).join('');
+        stage.value = preferred.length === 1 ? preferred[0].id : '';
       };
     project.onchange = drawStages;
     drawStages();
@@ -561,7 +691,7 @@ export function bindSiteResources({
     submit(
       document.querySelector('#resource-form'),
       'site-resources/stock-counts',
-      'Physical count submitted for independent review',
+      'Physical count submitted for review',
     );
   };
   const reviewStockCount = (row, status) => {
@@ -585,7 +715,7 @@ export function bindSiteResources({
       api,
       canAdd: can('view:commerce') && can('manage:parties'),
     });
-    if (materialTab === 'use') {
+    if (materialSection === 'use') {
       const form = document.querySelector('#resource-form');
       form.elements.type.value = 'Issue';
       form.elements.party.required = true;
@@ -604,13 +734,15 @@ export function bindSiteResources({
         '<label class="field wide">Assigned timeline stage<select name="assigned_milestone_id"></select><small>Used as the default stage on daily logs. One running stage can be selected automatically.</small></label>',
       );
     const update = () => {
-      const options = (records.equipment_stages || []).filter(
-          (m) => m.project_id === form.elements.project_id.value,
+      const chosen =
+        machine?.project_id === form.elements.project_id.value ? machine.assigned_milestone_id : '';
+      const { stages: options } = workStageOptions(
+        (records.equipment_stages || []).filter(
+          (stage) => stage.project_id === form.elements.project_id.value,
         ),
-        chosen =
-          machine?.project_id === form.elements.project_id.value
-            ? machine.assigned_milestone_id
-            : '';
+        siteToday(),
+        { selected: chosen },
+      );
       form.elements.assigned_milestone_id.innerHTML =
         '<option value="">Automatic / choose when logging</option>' +
         options
@@ -686,17 +818,20 @@ export function bindSiteResources({
     const logStage = document.querySelector('#log-stage'),
       updateStage = () => {
         const machine = records.equipment.find((x) => x.id === equipmentSelect.value),
-          stages = (records.equipment_stages || []).filter(
-            (m) => m.project_id === machine?.project_id,
-          ),
           day = document.querySelector('[name="log_date"]').value,
-          active = stages.filter(
-            (m) =>
-              m.actual_start &&
-              m.actual_start <= day &&
-              (!m.actual_finish || m.actual_finish >= day),
+          { stages, preferred } = workStageOptions(
+            (records.equipment_stages || []).filter(
+              (stage) => stage.project_id === machine?.project_id,
+            ),
+            day,
+            { historical: day < siteToday() },
           ),
-          selected = machine?.assigned_milestone_id || (active.length === 1 ? active[0].id : '');
+          selected =
+            preferred.length === 1
+              ? preferred[0].id
+              : stages.some((stage) => stage.id === machine?.assigned_milestone_id)
+                ? machine.assigned_milestone_id
+                : '';
         logStage.innerHTML =
           '<option value="">' +
           (stages.length ? 'Choose project stage' : 'No timeline stages set') +
@@ -975,7 +1110,22 @@ export function bindSiteResources({
         canDraft: Boolean(openWorkBill && can('create:bills')),
       })}${x.notes ? `<section class="equipment-detail-section"><h3>Notes</h3><p>${e(x.notes)}</p></section>` : ''}</div></div>`,
     );
+    document
+      .querySelector('.equipment-detail-body')
+      ?.insertAdjacentHTML(
+        'beforeend',
+        insuranceClaimsPanel({ records, projects, machine: x, table }),
+      );
     organizeEquipmentWorkspace();
+    bindInsuranceClaims({
+      root: document.querySelector('.equipment-workspace'),
+      records,
+      api,
+      modal,
+      close,
+      refresh,
+      toast,
+    });
     bindEquipmentBillingPanel(document.querySelector('[data-equipment-work]'), {
       logs: machineLogs,
       vehicle: x,
@@ -1083,6 +1233,7 @@ function organizeEquipmentWorkspace() {
     ['maintenance', 'Maintenance'],
     ['documents', 'Documents & renewals'],
   ];
+  if (body.querySelector('[data-insurance-claims]')) groups.push(['insurance', 'Insurance claims']);
   const nav = document.createElement('div');
   nav.className = 'equipment-workspace-tabs';
   nav.setAttribute('role', 'tablist');
@@ -1106,17 +1257,19 @@ function organizeEquipmentWorkspace() {
   }
   for (const child of [...body.children]) {
     const title = child.querySelector('h3')?.textContent || '';
-    const key = child.hasAttribute('data-equipment-work')
-      ? 'billing'
-      : title.includes('Maintenance')
-        ? 'maintenance'
-        : title.includes('Fuel approvals')
-          ? 'fuel'
-          : title.includes('Transfer') || title.includes('Daily work')
-            ? 'timeline'
-            : title.includes('Renewals')
-              ? 'documents'
-              : 'overview';
+    const key = child.hasAttribute('data-insurance-claims')
+      ? 'insurance'
+      : child.hasAttribute('data-equipment-work')
+        ? 'billing'
+        : title.includes('Maintenance')
+          ? 'maintenance'
+          : title.includes('Fuel approvals')
+            ? 'fuel'
+            : title.includes('Transfer') || title.includes('Daily work')
+              ? 'timeline'
+              : title.includes('Renewals')
+                ? 'documents'
+                : 'overview';
     panels.get(key).append(child);
   }
   body.replaceChildren(...panels.values());

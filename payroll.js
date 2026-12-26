@@ -1,3 +1,4 @@
+import { canReviewSubmission } from './public/review-access.js';
 import { randomUUID } from 'node:crypto';
 import { can } from './access.js';
 import { cents } from './commerce.js';
@@ -176,7 +177,9 @@ export function createPayroll({ pool }) {
             batches: batches.map((b) => ({
               ...b,
               can_review:
-                can(user, 'approve:payroll') && b.status === 'Pending' && b.created_by !== user.id,
+                can(user, 'approve:payroll') &&
+                b.status === 'Pending' &&
+                canReviewSubmission(user, b.created_by),
               can_cancel:
                 ['Pending', 'Approved'].includes(b.status) &&
                 (b.created_by === user.id || can(user, 'approve:payroll')) &&
@@ -311,8 +314,7 @@ export function createPayroll({ pool }) {
                 return { id: prior.id, replayed: true };
               fail('Payment reference already used. Check existing payments.', 409);
             }
-            if (batch.status !== 'Approved')
-              fail('An independently approved payroll batch is required', 409);
+            if (batch.status !== 'Approved') fail('An approved payroll batch is required', 409);
             if (!lineIsCurrent(line, attendance))
               fail(
                 'Attendance changed after preparation. Payment is blocked; reconcile the batch.',
@@ -378,7 +380,7 @@ export function createPayroll({ pool }) {
               fail('Paid batches cannot be cancelled. Resolve payment corrections first.', 409);
           } else {
             if (!can(user, 'approve:payroll')) fail('Payroll approval permission required', 403);
-            if (batch.created_by === user.id)
+            if (!canReviewSubmission(user, batch.created_by))
               fail('Another authorised user must approve this payroll', 403);
             if (batch.status !== 'Pending') fail('Payroll has already been reviewed', 409);
             if (!['approve', 'reject'].includes(body.action)) fail('Unsupported payroll action');

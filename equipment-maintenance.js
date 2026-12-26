@@ -1,6 +1,9 @@
+import { canReviewSubmission } from './public/review-access.js';
 import { randomUUID } from 'node:crypto';
 import { can } from './access.js';
 import { validateFuelInvoice } from './fuel-invoice.js';
+import { canReportInsurance, newInsuranceClaim } from './equipment-insurance.js';
+import { submissionReference } from './submission-reference.js';
 const fail = (message, status = 400) => {
   throw Object.assign(Error(message), { status });
 };
@@ -63,8 +66,42 @@ export async function maintenanceAction({
       requested_by_name: user.name,
       created_at: new Date().toISOString(),
     };
+    let claim;
+    if (body.insurance_incident != null) {
+      if (!canReportInsurance(user) || equipment.ownership !== 'In-house')
+        fail('Insurance incidents can only be reported for company equipment', 403);
+      const submission = submissionReference(body);
+      if (submission) {
+        const existing = (await rows('equipment_insurance_claims', db)).find(
+          (record) => record.id === submission.id,
+        );
+        if (existing) {
+          if (
+            existing.reported_by !== user.id ||
+            existing.submission_hash !== submission.hash ||
+            !existing.maintenance_request_id
+          )
+            fail('This incident submission was already used', 409);
+          const request = (await rows('equipment_maintenance_requests', db)).find(
+            (record) => record.id === existing.maintenance_request_id,
+          );
+          if (!request || (!field && !allowed(request.project_id)))
+            fail('Maintenance request not found', 404);
+          return { id: request.id, insurance_claim_id: existing.id };
+        }
+      }
+      const incident = { ...body.insurance_incident, description: row.issue };
+      claim = {
+        ...newInsuranceClaim(incident, equipment, user),
+        id: submission?.id || randomUUID(),
+        submission_hash: submission?.hash ?? null,
+        maintenance_request_id: row.id,
+      };
+    }
     await insert('equipment_maintenance_requests', row, db);
-    return row;
+    if (!claim) return row;
+    await insert('equipment_insurance_claims', claim, db);
+    return { ...row, insurance_claim_id: claim.id };
   }
   const request = (await rows('equipment_maintenance_requests', db)).find((r) => r.id === id),
     equipment = request && (await rows('equipment', db)).find((e) => e.id === request.equipment_id);
@@ -81,7 +118,7 @@ export async function maintenanceAction({
   if (reviewing) {
     if (!can(user, 'approve:equipment_logs') || !allowed(request.project_id))
       fail('Maintenance approval access denied', 403);
-    if (body.status === 'Rejected' && request.requested_by === user.id)
+    if (body.status === 'Rejected' && !canReviewSubmission(user, request.requested_by))
       fail('A requester cannot reject their own maintenance request', 403);
     if (request.status !== 'Pending') fail('Only pending requests can be reviewed', 409);
     changes = {

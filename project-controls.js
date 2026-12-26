@@ -1,7 +1,10 @@
+import { workStageCatalogue } from './work-stage-catalogue.js';
+import { canReviewSubmission } from './public/review-access.js';
 import { siblingShares } from './package-progress.js';
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
 import { can } from './access.js';
+import { kathmanduToday } from './public/ui-utils.js';
 import ExcelJS from 'exceljs';
 const fail = (message, status = 400) => {
   throw Object.assign(Error(message), { status });
@@ -23,6 +26,7 @@ const day = (v) => {
   if (
     typeof v !== 'string' ||
     !/^\d{4}-\d{2}-\d{2}$/.test(v) ||
+    !Number.isFinite(Date.parse(v)) ||
     new Date(v).toISOString().slice(0, 10) !== v
   )
     fail('Enter a valid date');
@@ -186,6 +190,7 @@ export async function createProjectControls({ pool, memory }) {
     }
   const names = {
     projects: 'projects',
+    project_milestones: 'project_milestones',
     cost_codes: 'cost_codes',
     boq_items: 'boq_items',
     work_measurements: 'work_measurements',
@@ -435,10 +440,58 @@ export async function createProjectControls({ pool, memory }) {
       can_approve: can(user, 'approve:measurements'),
       can_manage_subcontract_workers: can(user, 'manage:subcontract_workers'),
       can_record_subcontract_attendance: can(user, 'record:subcontract_attendance'),
+      can_verify_subcontract_attendance: can(user, 'verify:subcontract_attendance'),
+      subcontract_attendance_stages:
+        can(user, 'record:subcontract_attendance') || can(user, 'verify:subcontract_attendance')
+          ? (await workStageCatalogue(db, memory)).filter((row) => allowed(row.project_id))
+          : [],
       can_link_subcontract_materials: can(user, 'link:subcontract_materials'),
       can_prepare_client_certificates: can(user, 'prepare:client_certificates'),
       can_approve_client_certificates: can(user, 'approve:client_certificates'),
     };
+  }
+  async function subcontractAttendanceWork(body, projectId, db) {
+    const attendance = body.attendance_status;
+    if (!['Present', 'Half day', 'Absent'].includes(attendance))
+      fail('Choose a valid attendance status');
+    const hours = attendance === 'Absent' ? 0 : number(body.hours ?? 0, 'working hours');
+    const overtime =
+      attendance === 'Absent' ? 0 : number(body.overtime_hours ?? 0, 'overtime hours');
+    if (hours + overtime > 24 || overtime > 12) fail('Attendance hours exceed the supported limit');
+    const stageId = attendance === 'Absent' ? null : body.milestone_id || null;
+    if (
+      stageId &&
+      !((await rows('project_milestones', db)) || []).some(
+        (stage) => stage.id === stageId && stage.project_id === projectId,
+      )
+    )
+      fail('Choose a work stage from the same project');
+    return {
+      attendance_status: attendance,
+      hours,
+      overtime_hours: overtime,
+      milestone_id: stageId,
+      work_location: optional(body.work_location, 300),
+      work_description: optional(body.work_description, 1000),
+    };
+  }
+  function openingQuantity(value) {
+    if (value == null || value === '') return 0;
+    if (
+      !['number', 'string'].includes(typeof value) ||
+      !/^\d{1,13}(\.\d{1,3})?$/.test(String(value))
+    )
+      fail('Enter a valid opening quantity with up to three decimal places');
+    return Number(value);
+  }
+  async function approvedQuantity(itemId, db) {
+    return (await rows('work_measurements', db))
+      .filter((m) => m.boq_item_id === itemId && m.status === 'Approved')
+      .reduce((sum, m) => sum + Number(m.quantity), 0);
+  }
+  function checkBoqQuantity(item, completed) {
+    if (Math.round(completed * 1000) > Math.round(Number(item.revised_quantity) * 1000))
+      fail('Opening and approved quantities together would exceed the revised BOQ quantity', 409);
   }
   await persist();
   return {
@@ -455,16 +508,18 @@ export async function createProjectControls({ pool, memory }) {
         return previewWorkbook(body);
       }
       return transaction(
-        [
-          'subcontract-claims',
-          'measurements',
-          'subcontract-measurements',
-          'subcontract-attendance',
-        ].includes(kind)
-          ? kind + '-decisions'
-          : kind === 'cost-codes' && id
-            ? 'package-progress-weights'
-            : body.project_id || id || 'controls',
+        kind === 'boq-items' && method === 'PATCH'
+          ? 'measurements-decisions'
+          : [
+                'subcontract-claims',
+                'measurements',
+                'subcontract-measurements',
+                'subcontract-attendance',
+              ].includes(kind)
+            ? kind + '-decisions'
+            : kind === 'cost-codes' && id
+              ? 'package-progress-weights'
+              : body.project_id || id || 'controls',
         async (db) => {
           if (kind === 'client-certificates' && method === 'POST') {
             if (!can(user, 'prepare:client_certificates'))
@@ -592,7 +647,7 @@ export async function createProjectControls({ pool, memory }) {
             );
             if (!row || !allowed(row.project_id)) fail('Client certificate not found', 404);
             if (row.status !== 'Pending') fail('Client certificate is not awaiting review', 409);
-            if (row.submitted_by === user.id)
+            if (!canReviewSubmission(user, row.submitted_by))
               fail('A different authorized user must review this certificate', 403);
             if (!['Approved', 'Rejected'].includes(body.status))
               fail('Choose Approved or Rejected');
@@ -759,14 +814,26 @@ export async function createProjectControls({ pool, memory }) {
                   'revised quantity',
                   0.001,
                 ),
+                opening_quantity: openingQuantity(body.opening_quantity),
                 rate: can(user, 'view:project_values') ? number(body.rate ?? 0, 'rate') : 0,
                 active: true,
                 created_by: user.id,
                 created_by_name: user.name,
                 created_at: new Date().toISOString(),
               };
+            checkBoqQuantity(row, row.opening_quantity);
             await insert('boq_items', row, db);
             return row;
+          }
+          if (kind === 'boq-items' && method === 'PATCH') {
+            if (!can(user, 'manage:boq')) fail('BOQ management access denied', 403);
+            const item = (await rows('boq_items', db)).find((r) => r.id === id);
+            if (!item || !allowed(item.project_id)) fail('BOQ item not found', 404);
+            if (!Object.hasOwn(body, 'opening_quantity')) fail('Enter an opening quantity');
+            const quantity = openingQuantity(body.opening_quantity);
+            checkBoqQuantity(item, quantity + (await approvedQuantity(item.id, db)));
+            await update('boq_items', id, { opening_quantity: quantity }, db);
+            return { id, opening_quantity: quantity };
           }
           if (kind === 'bulk-import' && method === 'POST') {
             if (!can(user, 'manage:boq') || !can(user, 'view:project_values'))
@@ -902,16 +969,16 @@ export async function createProjectControls({ pool, memory }) {
             const row = (await rows('work_measurements', db)).find((r) => r.id === id);
             if (!row || !allowed(row.project_id)) fail('Measurement not found', 404);
             if (row.status !== 'Pending') fail('Measurement already reviewed', 409);
-            if (row.submitted_by === user.id)
+            if (!canReviewSubmission(user, row.submitted_by))
               fail('A different authorized user must review this measurement', 403);
             if (!['Approved', 'Rejected'].includes(body.status)) fail('Invalid review status');
             if (body.status === 'Approved') {
-              const item = (await rows('boq_items', db)).find((i) => i.id === row.boq_item_id),
-                approved = (await rows('work_measurements', db))
-                  .filter((m) => m.boq_item_id === item.id && m.status === 'Approved')
-                  .reduce((n, m) => n + Number(m.quantity), 0);
-              if (approved + Number(row.quantity) > Number(item.revised_quantity))
-                fail('Approved quantity would exceed the revised BOQ quantity', 409);
+              const item = (await rows('boq_items', db)).find((i) => i.id === row.boq_item_id);
+              const approved = await approvedQuantity(item.id, db);
+              checkBoqQuantity(
+                item,
+                Number(item.opening_quantity || 0) + approved + Number(row.quantity),
+              );
             }
             const changes = {
               status: body.status,
@@ -972,7 +1039,7 @@ export async function createProjectControls({ pool, memory }) {
             const row = (await rows('variation_orders', db)).find((v) => v.id === id);
             if (!row || !allowed(row.project_id)) fail('Variation not found', 404);
             if (row.status !== 'Pending') fail('Variation already reviewed', 409);
-            if (row.submitted_by === user.id)
+            if (!canReviewSubmission(user, row.submitted_by))
               fail('A different authorized user must review this variation', 403);
             if (!['Approved', 'Rejected'].includes(body.status)) fail('Invalid review status');
             const changes = {
@@ -1096,37 +1163,106 @@ export async function createProjectControls({ pool, memory }) {
             const worker = (await rows('subcontract_workers', db)).find(
               (entry) => entry.id === body.worker_id,
             );
-            if (!worker || !allowed(worker.project_id) || worker.status !== 'Active')
-              fail('Active subcontract worker not found', 404);
+            if (!worker || !allowed(worker.project_id)) fail('Subcontract worker not found', 404);
             const workDate = day(body.work_date);
+            if (
+              workDate > kathmanduToday() ||
+              workDate < worker.joined_date ||
+              (worker.released_date && workDate > worker.released_date)
+            )
+              fail('Choose a date within the worker’s assignment and through today');
             if (
               (await rows('subcontract_attendance', db)).some(
                 (entry) => entry.worker_id === worker.id && entry.work_date === workDate,
               )
             )
               fail('Attendance is already recorded for this worker and date', 409);
-            if (!['Present', 'Half day', 'Absent'].includes(body.attendance_status))
-              fail('Choose a valid attendance status');
-            const hours = number(body.hours ?? 0, 'working hours'),
-              overtime = number(body.overtime_hours ?? 0, 'overtime hours');
-            if (hours > 24 || overtime > 12) fail('Attendance hours exceed the supported limit');
             const row = {
               id: randomUUID(),
               project_id: worker.project_id,
               subcontract_order_id: worker.subcontract_order_id,
               worker_id: worker.id,
               work_date: workDate,
-              attendance_status: body.attendance_status,
-              hours,
-              overtime_hours: overtime,
-              work_location: optional(body.work_location, 300),
-              work_description: optional(body.work_description, 1000),
+              ...(await subcontractAttendanceWork(body, worker.project_id, db)),
+              verification_status: 'Pending',
+              version: 1,
               created_by: user.id,
               created_by_name: user.name,
               created_at: new Date().toISOString(),
             };
             await insert('subcontract_attendance', row, db);
             return row;
+          }
+          if (kind === 'subcontract-attendance' && method === 'PATCH') {
+            const row = (await rows('subcontract_attendance', db)).find((entry) => entry.id === id);
+            if (!row || !allowed(row.project_id)) fail('Subcontract attendance not found', 404);
+            const status = row.verification_status || 'Pending';
+            const version = Number(row.version || 1);
+            if (Number(body.version) !== version)
+              fail('Attendance changed. Refresh and try again.', 409);
+            const stamp = new Date().toISOString();
+            let changes;
+            if (body.action === 'correct') {
+              if (!can(user, 'record:subcontract_attendance'))
+                fail('Subcontract attendance access denied', 403);
+              if (status !== 'Returned' && (status !== 'Pending' || row.created_by !== user.id))
+                fail('Only returned attendance or your pending attendance can be corrected', 409);
+              changes = {
+                ...(await subcontractAttendanceWork(body, row.project_id, db)),
+                updated_by: user.id,
+                verification_status: 'Pending',
+                reviewed_by: null,
+                reviewed_by_name: null,
+                reviewed_at: null,
+                review_note: '',
+              };
+            } else {
+              if (!can(user, 'verify:subcontract_attendance'))
+                fail('Subcontract verification access denied', 403);
+              if (!canReviewSubmission(user, row.created_by, row.updated_by))
+                fail('A different authorized user must verify this attendance', 403);
+              if (status !== 'Pending') fail('Attendance is not awaiting verification', 409);
+              if (!['verify', 'return'].includes(body.action)) fail('Choose verify or return');
+              changes = {
+                verification_status: body.action === 'verify' ? 'Verified' : 'Returned',
+                reviewed_by: user.id,
+                reviewed_by_name: user.name,
+                reviewed_at: stamp,
+                review_note:
+                  body.action === 'return'
+                    ? text(body.review_note, 'reason for return', 1000)
+                    : optional(body.review_note, 1000),
+              };
+            }
+            const updateRow = {
+              ...changes,
+              version: version + 1,
+              review_history: {
+                entries: [
+                  ...(row.review_history?.entries || []),
+                  {
+                    action: body.action,
+                    actor: user.name,
+                    at: stamp,
+                    note: changes.review_note,
+                    ...(body.action === 'correct'
+                      ? {
+                          previous: {
+                            attendance_status: row.attendance_status,
+                            hours: row.hours,
+                            overtime_hours: row.overtime_hours,
+                            milestone_id: row.milestone_id,
+                            work_location: row.work_location,
+                            work_description: row.work_description,
+                          },
+                        }
+                      : {}),
+                  },
+                ],
+              },
+            };
+            await update('subcontract_attendance', id, updateRow, db);
+            return { ...row, ...updateRow };
           }
           if (kind === 'subcontract-measurements' && method === 'POST') {
             if (!can(user, 'measure:boq')) fail('Subcontract measurement access denied', 403);
@@ -1196,7 +1332,7 @@ export async function createProjectControls({ pool, memory }) {
             );
             if (!row || !allowed(row.project_id)) fail('Subcontract measurement not found', 404);
             if (row.status !== 'Pending') fail('Measurement has already been reviewed', 409);
-            if (row.submitted_by === user.id)
+            if (!canReviewSubmission(user, row.submitted_by))
               fail('A different authorized user must review this measurement', 403);
             if (!['Approved', 'Rejected'].includes(body.status)) fail('Invalid review status');
             await update(
@@ -1372,7 +1508,7 @@ export async function createProjectControls({ pool, memory }) {
             const row = (await rows('subcontract_claims', db)).find((c) => c.id === id);
             if (!row || !allowed(row.project_id)) fail('Subcontract claim not found', 404);
             if (row.status !== 'Pending') fail('Subcontract claim already reviewed', 409);
-            if (row.submitted_by === user.id)
+            if (!canReviewSubmission(user, row.submitted_by))
               fail('A different authorized user must review this claim', 403);
             if (!['Approved', 'Rejected'].includes(body.status)) fail('Invalid review status');
             if (body.status === 'Approved') {

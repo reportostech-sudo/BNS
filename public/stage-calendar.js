@@ -17,6 +17,14 @@ const working = (d, c) =>
   c === 'all' ||
   (c === 'sat' && d.getUTCDay() !== 6) ||
   (c === 'sat_sun' && ![0, 6].includes(d.getUTCDay()));
+export function stageStartOnOrAfter(start, calendar = 'all', holidays = []) {
+  if (!Object.hasOwn(stageCalendars, calendar)) throw Error('Choose a working calendar');
+  const d = day(start);
+  while (!working(d, calendar) || holidays.includes(d.toISOString().slice(0, 10))) {
+    d.setUTCDate(d.getUTCDate() + 1);
+  }
+  return d.toISOString().slice(0, 10);
+}
 export function stageFinish(start, days, calendar = 'all', holidays = []) {
   if (!Object.hasOwn(stageCalendars, calendar)) throw Error('Choose a working calendar');
   if (!/^\d+$/.test(String(days)) || Number(days) < 1 || Number(days) > 3660)

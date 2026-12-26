@@ -1,3 +1,4 @@
+import { canReviewSubmission } from './public/review-access.js';
 import { randomUUID } from 'node:crypto';
 import { can } from './access.js';
 import { saveTaskFiles, removeTaskFiles, readTaskFile } from './task-files.js';
@@ -357,7 +358,8 @@ export function createCorrespondence({ pool, memory }) {
             });
           } else {
             if (!can(user, 'review:correspondence')) fail('Correspondence review denied', 403);
-            if (existing.created_by === user.id) fail('Independent review is required', 403);
+            if (!canReviewSubmission(user, existing.created_by))
+              fail('Independent review is required', 403);
             if (action === 'close') {
               if (existing.kind !== 'RFI' || existing.status !== 'Answered')
                 fail('Only an answered RFI can be closed');

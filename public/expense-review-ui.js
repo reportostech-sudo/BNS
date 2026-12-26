@@ -1,18 +1,11 @@
+import { canReviewSubmission } from './review-access.js';
 import { bindPartyPickers, partyPicker } from './party-picker.js';
 import { escapeHtml as e, formatNpr as cash, shortDate } from './ui-utils.js';
 
-export function expenseReviewPanel({
-  fuel = [],
-  maintenance = [],
-  reviews = [],
-  bills = [],
-  equipment = [],
-  projects = [],
-  can,
-  userId,
-  mode = 'accounts',
-}) {
-  const records = [
+function equipmentExpenseRows({ fuel = [], maintenance = [], reviews = [], can, user }) {
+  const byId = new Map(reviews.map((review) => [review.id, review]));
+  const canVerify = can('approve:equipment_logs');
+  return [
     ...fuel
       .filter((r) => r.status === 'Fulfilled' && !r.stock_movement_id)
       .map((r) => ({
@@ -31,11 +24,41 @@ export function expenseReviewPanel({
         work: r.work_done,
         expense_date: r.completed_date,
       })),
-  ];
+  ].map((record) => {
+    const review = byId.get(record.id);
+    return {
+      ...record,
+      review,
+      can_verify:
+        canVerify &&
+        !review?.bill_id &&
+        review?.operational_status !== 'Verified' &&
+        canReviewSubmission(user, record.requested_by, record.fulfilled_by, record.completed_by),
+    };
+  });
+}
+
+export function pendingEquipmentExpenseCount(context) {
+  return equipmentExpenseRows(context).filter((record) => record.can_verify).length;
+}
+
+export function expenseReviewPanel({
+  fuel = [],
+  maintenance = [],
+  reviews = [],
+  bills = [],
+  equipment = [],
+  projects = [],
+  can,
+  user,
+  mode = 'accounts',
+}) {
+  const records = equipmentExpenseRows({ fuel, maintenance, reviews, can, user });
+  const visible = mode === 'operations' ? records.filter((record) => record.can_verify) : records;
   return `<div class="expense-review-list">${
-    records
+    visible
       .map((r) => {
-        const review = reviews.find((v) => v.id === r.id),
+        const review = r.review,
           bill = bills.find((b) => b.id === review?.bill_id),
           state = bill
             ? bill.status === 'Voided'
@@ -50,10 +73,9 @@ export function expenseReviewPanel({
             : review?.operational_status === 'Pending'
               ? 'Pending verification'
               : review?.operational_status || 'Pending verification',
-          self = [r.requested_by, r.fulfilled_by, r.completed_by].includes(userId),
           machine = equipment.find((m) => m.id === r.equipment_id);
         const actions = [
-          can('approve:equipment_logs') && !self && !review?.bill_id
+          r.can_verify
             ? `<button type="button" class="btn secondary" data-expense-action="verify:${r.kind}:${e(r.id)}">Verify completion</button>
                 <button type="button" class="btn secondary" data-expense-action="return:${r.kind}:${e(r.id)}">Return for clarification</button>`
             : '',
@@ -95,7 +117,7 @@ export function expenseReviewPanel({
               ${r.work ? `<p class="expense-review-work">${e(r.work)}</p>` : ''}
               <div class="expense-review-verification">
                 <span class="expense-review-status" data-status="${e(state)}">${e(state)}</span>
-                ${review?.verified_by_name ? `<span>Verified by ${e(review.verified_by_name)}</span>` : ''}
+                ${review?.verified_by_name ? `<span>${review.operational_status === 'Returned' ? 'Returned by' : 'Verified by'} ${e(review.verified_by_name)}</span>` : ''}
               </div>
               ${review?.review_note ? `<p class="expense-review-note">${e(review.review_note)}</p>` : ''}
             </div>
@@ -119,7 +141,9 @@ export function expenseReviewPanel({
         </article>`;
       })
       .join('') ||
-    '<div class="empty">No completed fuel or maintenance submissions to verify.</div>'
+    (mode === 'operations'
+      ? '<div class="empty">No equipment expenses awaiting verification.</div>'
+      : '<div class="empty">No completed fuel or maintenance expenses.</div>')
   }</div>`;
 }
 export function bindExpenseReview({
@@ -195,7 +219,7 @@ export function bindExpenseReview({
             });
             close();
             await refresh();
-            toast('Equipment expense updated');
+            toast(action === 'verify' ? 'Equipment expense verified' : 'Equipment expense updated');
           } catch (error) {
             form.querySelector('.form-error').textContent = error.message;
             event.submitter.disabled = false;

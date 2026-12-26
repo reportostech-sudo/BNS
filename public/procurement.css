@@ -1215,3 +1215,44 @@
     grid-template-columns: 1fr;
   }
 }
+
+.material-request-list > h3,
+.material-work-heading {
+  margin: 0;
+  padding: 12px 20px;
+  background: #f1f5f1;
+  font-size: 1rem;
+}
+.material-request-history {
+  border-top: 1px solid #dce6dd;
+}
+.material-request-history > summary {
+  padding: 14px 20px;
+  color: #315d49;
+  cursor: pointer;
+  font-weight: 700;
+}
+.tracking-current.is-pending {
+  background: #fff8e7;
+  border-color: #d9b776;
+}
+.tracking-steps .is-current .tracking-step-marker,
+.tracking-steps .is-pending .tracking-step-marker {
+  background: #fff1ce;
+  border-color: #a87323;
+  color: #674510;
+  box-shadow: none;
+}
+.tracking-step-state {
+  display: block;
+  margin-top: 3px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: #53655b;
+}
+.is-complete .tracking-step-state {
+  color: #236347;
+}
+:is(.is-current, .is-pending) .tracking-step-state {
+  color: #80510e;
+}

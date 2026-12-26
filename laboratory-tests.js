@@ -1,3 +1,4 @@
+import { canReviewSubmission } from './public/review-access.js';
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
 import { can } from './access.js';
@@ -322,7 +323,7 @@ export async function createLaboratoryTests({ pool, memory }) {
             if (!can(user, 'approve:quality')) fail('Laboratory verification denied', 403);
             if (record.status !== 'Pending verification')
               fail('This laboratory result is not awaiting verification', 409);
-            if (record.submitted_by === user.id)
+            if (!canReviewSubmission(user, record.submitted_by))
               fail('A different authorized user must verify results', 403);
             if (!['Verified', 'Returned'].includes(body.status))
               fail('Choose Verified or Returned');

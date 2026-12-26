@@ -1,3 +1,4 @@
+import { canReviewSubmission } from './public/review-access.js';
 import { submissionReference } from './submission-reference.js';
 import { saveReportMedia, removeReportMedia } from './report-media.js';
 import { randomUUID } from 'node:crypto';
@@ -355,8 +356,7 @@ export async function createReports({ pool, memory }) {
           can_review:
             existing.status === 'Pending' &&
             can(user, 'approve:daily_reports') &&
-            existing.submitted_by !== user.id &&
-            existing.updated_by !== user.id,
+            canReviewSubmission(user, existing.submitted_by, existing.updated_by),
         };
       }
       if (method === 'POST' && operation === 'tasks')
@@ -461,7 +461,7 @@ export async function createReports({ pool, memory }) {
             }
             if (operation) fail('Not found', 404);
             if (!can(user, 'approve:daily_reports')) fail('Approval access denied', 403);
-            if (row.submitted_by === user.id || row.updated_by === user.id)
+            if (!canReviewSubmission(user, row.submitted_by, row.updated_by))
               fail('A different authorized user must review this report', 403);
             if (!['Approved', 'Rejected'].includes(body.status)) fail('Invalid status');
             await patch(

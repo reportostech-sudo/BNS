@@ -2,6 +2,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { can, roleDefaults } from '../access.js';
+import { ownSubmissionPermission } from '../public/review-access.js';
 let child, adminCookie;
 const base = 'http://127.0.0.1:13098/api/';
 async function req(path, method = 'GET', body, cookie = adminCookie) {
@@ -53,6 +54,10 @@ test('supervisor defaults exclude approvals and finance; explicit permissions re
   assert(!can({ role: 'site_supervisor' }, 'view:expenses'));
   assert(!can({ role: 'project_manager', permissions: [] }, 'approve:daily_reports'));
   assert(can({ role: 'project_manager' }, 'approve:daily_reports'));
+  assert(!can({ role: 'director' }, ownSubmissionPermission));
+  assert(
+    can({ role: 'director', permissions: [ownSubmissionPermission] }, ownSubmissionPermission),
+  );
 });
 test('create supervisor, enforce project scope, update permissions immediately and deactivate', async () => {
   const { data } = await req('data');
@@ -127,6 +132,41 @@ test('create supervisor, enforce project scope, update permissions immediately a
   assert.equal(
     (await req('daily_reports/' + pending.id, 'PATCH', { status: 'Approved' }, cookie)).status,
     200,
+  );
+  assert.equal(
+    (
+      await req('users/' + created.data.id, 'PATCH', {
+        ...input,
+        permissions: [ownSubmissionPermission],
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (await req('daily_reports/' + made.data.id, 'PATCH', { status: 'Approved' }, cookie)).status,
+    403,
+    'self-approval still requires daily report approval permission',
+  );
+  assert.equal(
+    (
+      await req('users/' + created.data.id, 'PATCH', {
+        ...input,
+        permissions: ['approve:daily_reports', ownSubmissionPermission],
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (await req('daily_reports/' + made.data.id, 'PATCH', { status: 'Approved' }, cookie)).status,
+    200,
+  );
+  const approved = await req('daily_reports/' + made.data.id, 'GET', null, cookie);
+  assert.equal(approved.data.report.reviewed_by, created.data.id);
+  const foreign = await req('daily_reports', 'POST', { ...report, project_id: other.id });
+  assert.equal(foreign.status, 201);
+  assert.equal(
+    (await req('daily_reports/' + foreign.data.id, 'PATCH', { status: 'Approved' }, cookie)).status,
+    404,
   );
   assert.equal(
     (await req('users/' + created.data.id, 'PATCH', { ...input, active: false })).status,

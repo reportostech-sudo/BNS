@@ -1,5 +1,95 @@
 .account-tabs {
+  display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  column-gap: 4px;
+  margin: 0 0 14px;
+  padding: 0 8px;
+  border: 1px solid #dce5da;
+  border-radius: 8px;
+  background: #fff;
+}
+.account-tabs > button,
+.account-tab-group summary,
+.account-tab-menu button {
+  min-height: 42px;
+  padding: 8px 12px;
+  border: 0;
+  background: transparent;
+  color: #365247;
+  font: inherit;
+  font-weight: 600;
+  text-align: start;
+  cursor: pointer;
+}
+.account-tab-group {
+  position: relative;
+}
+.account-tab-group[open] {
+  z-index: 4;
+}
+.account-tab-group summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+.account-tab-group summary::-webkit-details-marker {
+  display: none;
+}
+.account-tab-group summary::after {
+  width: 6px;
+  height: 6px;
+  border-right: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
+  content: '';
+  transform: rotate(45deg) translateY(-2px);
+}
+.account-tab-group[open] summary,
+.account-tabs > button:hover,
+.account-tab-group summary:hover {
+  background: #f3f7f4;
+}
+.account-tabs > [aria-current='page'],
+.account-tab-group summary.active {
+  box-shadow: inset 0 -2px #428162;
+  color: #234936;
+}
+.account-tab-menu {
+  display: none;
+  position: absolute;
+  inset: 100% auto auto 0;
+  width: max-content;
+  min-width: 200px;
+  max-width: 260px;
+  max-height: min(60vh, 400px);
+  overflow-y: auto;
+  transform: translateX(var(--accounts-menu-shift, 0px));
+  padding: 5px;
+  border: 1px solid #dce5da;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 8px 20px #2349361a;
+}
+.account-tab-group[open] .account-tab-menu {
+  display: grid;
+}
+.account-tab-menu button {
+  min-height: 36px;
+  border-radius: 5px;
+}
+.account-tab-menu button:hover {
+  background: #f3f7f4;
+}
+.account-tab-menu [aria-current='page'] {
+  background: #eaf3ed;
+  color: #234936;
+}
+.account-current-section {
+  margin-inline-start: auto;
+  padding: 5px 8px;
+  color: #45634b;
+  font-size: 13px;
 }
 .accounting-period {
   display: flex;
@@ -92,11 +182,155 @@
     flex: 1 1 90px;
   }
 }
+.accounts-toolbar,
 .accounts-filters {
   display: flex;
   gap: 10px;
   flex-wrap: wrap;
-  margin: 0 0 24px;
+}
+.accounts-toolbar {
+  position: relative;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+.accounts-toolbar > .accounts-filter-actions:last-child {
+  margin-inline-start: auto;
+}
+.accounts-saved-views > summary {
+  list-style: none;
+  cursor: pointer;
+}
+.accounts-saved-views > summary::-webkit-details-marker {
+  display: none;
+}
+.accounts-saved-menu {
+  position: absolute;
+  z-index: 3;
+  inset-inline-start: 0;
+  width: min(320px, 100%);
+  max-height: min(55vh, 420px);
+  overflow: auto;
+  padding: 9px;
+  border: 1px solid #dce5da;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 8px 20px #2349361a;
+}
+.accounts-saved-menu ul {
+  display: grid;
+  gap: 4px;
+  margin: 0 0 8px;
+  padding: 0 0 8px;
+  border-bottom: 1px solid #dce5da;
+  list-style: none;
+}
+.accounts-saved-menu li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.accounts-saved-choice {
+  flex: 1;
+  min-width: 0;
+  padding: 7px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #234936;
+  font: inherit;
+  font-weight: 600;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.accounts-saved-choice:hover {
+  background: #edf4ee;
+}
+.accounts-saved-choice small {
+  display: block;
+  margin-top: 3px;
+  color: #586e5f;
+}
+#save-accounts-view {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: center;
+}
+#save-accounts-view :is(label, [role='alert']) {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 0;
+}
+#save-accounts-view input {
+  min-width: 0;
+  min-height: 40px;
+  padding: 6px 8px;
+  border: 1px solid #dce5da;
+  border-radius: 6px;
+  font: inherit;
+}
+.accounts-layout-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid #dce5da;
+  border-radius: 8px;
+  background: #fff;
+}
+.accounts-layout-control button {
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #45634b;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.accounts-layout-control button:hover {
+  background: #f2f7f3;
+}
+.accounts-layout-control button[aria-pressed='true'] {
+  background: #e3eee6;
+  color: #214e3e;
+  font-weight: 700;
+}
+.accounts-filter-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.accounts-filter-toggle[aria-expanded='true'],
+.accounts-filter-toggle span {
+  background: #eaf3ed;
+  color: #234936;
+}
+.accounts-filter-toggle span {
+  display: grid;
+  min-width: 1.4em;
+  min-height: 1.4em;
+  place-items: center;
+  border-radius: 100px;
+  font-size: 0.85em;
+}
+.accounts-filter-panel {
+  padding: 12px;
+  margin-bottom: 16px;
+  border: 1px solid #dce5da;
+  border-radius: 8px;
+  background: #fff;
+}
+.accounts-filter-panel .accounts-date-filter {
+  margin: 12px 0 0;
+}
+.accounts-filter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .accounts-filters input,
 .accounts-filters select {
@@ -115,7 +349,82 @@
 .accounts-filters select {
   max-width: 270px;
 }
+.accounts-payment-filter {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: #45634b;
+  font-size: 13px;
+  font-weight: 600;
+}
+.accounts-date-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.accounts-date-filter .form-error {
+  margin: 0;
+}
+.financial-year-form :is(.accounts-note, .form-error) {
+  flex-basis: 100%;
+  margin: 0;
+  padding: 0;
+}
+.financial-year-form input[name='bsYear'] {
+  width: min(100%, 9rem);
+}
+.financial-year-section {
+  margin-top: 24px;
+}
+.financial-year-checks {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  list-style: none;
+}
+.financial-year-checks > li {
+  display: grid;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid #dce5da;
+  border-radius: 7px;
+  background: #fff;
+}
+.financial-year-checks summary {
+  cursor: pointer;
+}
+.account-stat-link {
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.account-stat-link .accounts-value {
+  color: #245643;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.account-stat-link:hover {
+  border-color: #a6c3b2;
+  background: #f5f9f6;
+}
+.account-stat-link:focus-visible {
+  outline: 2px solid #245643;
+  outline-offset: 2px;
+}
+@media (max-width: 800px) {
+  .accounts-date-filter {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .accounts-date-filter :is(label, input) {
+    min-width: 0;
+  }
+  .accounts-date-filter :is(.accounts-date-actions, .form-error) {
+    grid-column: 1 / -1;
+  }
+}
 .accounts-value {
+  display: block;
   font-size: 24px;
   font-weight: 650;
   letter-spacing: -0.6px;
@@ -190,6 +499,119 @@
 @media (min-width: 751px) {
   .accounts-register-table tbody tr:nth-child(even) {
     background: #f8faf7;
+  }
+}
+@media screen {
+  [data-accounts-view='cards'] .table-wrap:has(> .accounts-record-table) {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  [data-accounts-view='cards'] .accounts-record-table {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+  [data-accounts-view='cards'] .accounts-record-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  [data-accounts-view='cards'] :is(.accounts-record-table tbody, .expense-review-list) {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+    align-items: start;
+    gap: 12px;
+  }
+  [data-accounts-view='cards'] .accounts-record-table tbody tr:not([hidden]) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 14px;
+    padding: 14px;
+    border: 1px solid #dce5da;
+    border-radius: 8px;
+    background: #fff;
+  }
+  [data-accounts-view='cards'] .accounts-record-table tbody tr:has(> .empty) {
+    grid-column: 1 / -1;
+  }
+  [data-accounts-view='cards'] .accounts-record-table tbody td {
+    position: static;
+    min-width: 0;
+    max-width: none;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  [data-accounts-view='cards']
+    .accounts-record-table
+    td:is(:first-child, [colspan], [data-label='Actions'], [data-label='Action']) {
+    grid-column: 1 / -1;
+  }
+  [data-accounts-view='cards'] .accounts-record-table td[data-label]::before {
+    content: attr(data-label);
+    content: attr(data-label) / '';
+    display: block;
+    margin-bottom: 4px;
+    color: #586e5f;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  [data-accounts-view='cards'] .accounts-record-table td:first-child:not(.empty) {
+    padding-bottom: 8px;
+    border-bottom: 1px solid #e4ece3;
+    font-size: 15px;
+    font-weight: 600;
+  }
+  [data-accounts-view='cards'] .accounts-record-table td :is(button, img, select, input) {
+    max-width: 100%;
+    white-space: normal;
+  }
+  [data-accounts-view='rows'] .expense-review-list:has(.expense-review-card) {
+    gap: 0;
+    border: 1px solid #dce5da;
+    border-radius: 8px;
+    background: #fff;
+  }
+  [data-accounts-view='rows'] .expense-review-card {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  [data-accounts-view='rows'] .expense-review-card + .expense-review-card {
+    border-top: 1px solid #e4ece3;
+  }
+  [data-accounts-view='rows']
+    .expense-review-card
+    :is(.expense-review-body, .expense-review-footer) {
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+}
+@media screen and (max-width: 750px) {
+  .accounts-layout-control button {
+    min-height: 42px;
+  }
+  [data-accounts-view='rows'] .table-wrap > .accounts-record-table {
+    min-width: 640px;
+  }
+  [data-accounts-view='rows'] .expense-review-card {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  [data-accounts-view='rows'] .expense-review-footer {
+    grid-column: 1 / -1;
+  }
+  [data-accounts-view='cards'] .accounts-record-table td :is(button, .linkbutton) {
+    min-height: 44px;
   }
 }
 .danger-link,
@@ -642,15 +1064,19 @@
 .expense-review-status {
   font-weight: 650;
 }
-.expense-review-status:is([data-status="Verified"], [data-status="Paid"]) {
+.expense-review-status:is([data-status='Verified'], [data-status='Paid']) {
   background: #e4f2e8;
   color: #1c5d3a;
 }
-.expense-review-status:is([data-status="Pending verification"], [data-status="Unpaid"], [data-status="Partially paid"]) {
+.expense-review-status:is(
+  [data-status='Pending verification'],
+  [data-status='Unpaid'],
+  [data-status='Partially paid']
+) {
   background: #f8f0dc;
   color: #694d19;
 }
-.expense-review-status:is([data-status="Returned"], [data-status="Bill voided"]) {
+.expense-review-status:is([data-status='Returned'], [data-status='Bill voided']) {
   background: #f8ebe7;
   color: #803526;
 }
@@ -690,19 +1116,6 @@
     flex: 1 1 145px;
     min-height: 44px;
   }
-}
-
-.accounts-heading {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 18px;
-}
-.accounts-heading .actions {
-  flex-direction: row;
-  flex-wrap: wrap;
-}
-.accounts-heading .btn {
-  white-space: nowrap;
 }
 
 .tax-workspace {
@@ -765,17 +1178,28 @@
   }
 }
 
-.received-po-register .procurement-register-table th:first-child { width: 16%; }
-.received-po-register .procurement-register-table th:nth-child(2) { width: 17%; }
-.received-po-register .procurement-register-table th:nth-child(3) { width: 19%; }
-.received-po-register .procurement-register-table th:nth-child(4) { width: 15%; }
-.received-po-register .procurement-register-table th:nth-child(5) { width: 17%; }
+.received-po-register .procurement-register-table th:first-child {
+  width: 16%;
+}
+.received-po-register .procurement-register-table th:nth-child(2) {
+  width: 17%;
+}
+.received-po-register .procurement-register-table th:nth-child(3) {
+  width: 19%;
+}
+.received-po-register .procurement-register-table th:nth-child(4) {
+  width: 15%;
+}
+.received-po-register .procurement-register-table th:nth-child(5) {
+  width: 17%;
+}
 .received-po-register .badge {
   display: inline-block;
   max-width: 100%;
   white-space: normal;
 }
-.received-po-register :is(.badge.Payment-pending, .badge.Invoice-verification, .badge.Awaiting-invoice) {
+.received-po-register
+  :is(.badge.Payment-pending, .badge.Invoice-verification, .badge.Awaiting-invoice) {
   color: #66490d;
   background: #fff1ce;
 }

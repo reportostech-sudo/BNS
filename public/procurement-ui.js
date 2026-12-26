@@ -1,3 +1,6 @@
+import { workStageOptions } from './work-stage-selection.js';
+import { kathmanduToday } from './ui-utils.js';
+import { canReviewSubmission } from './review-access.js';
 import { bindPartyPickers, partyPicker } from './party-picker.js';
 import {
   escapeHtml as e,
@@ -72,12 +75,12 @@ function purchaseOrderSheet(details, canViewCost) {
 
 export function materialRequestReviewAction(request, records, user) {
   const director = user?.role === 'director';
-  if (!director && request.submitted_by === user?.id) return null;
+  if (!director && !canReviewSubmission(user, request.submitted_by)) return null;
   if (request.status === 'Pending Verification' && records.can_verify) return 'verify';
   if (
     request.status === 'Head Office Review' &&
     records.can_approve &&
-    (director || request.verified_by !== user?.id)
+    (director || canReviewSubmission(user, request.verified_by))
   )
     return 'approve';
   return null;
@@ -87,7 +90,7 @@ export function canReviewSupplierAward(rfq, records, user) {
   return (
     records.can_approve_sourcing &&
     rfq.status === 'Pending Award' &&
-    (user?.role === 'director' || rfq.recommended_by !== user?.id)
+    (user?.role === 'director' || canReviewSubmission(user, rfq.recommended_by))
   );
 }
 
@@ -112,6 +115,177 @@ function sourcingActions(rfq, quotes, records, user, onRequest = false) {
   };
 }
 
+const byLatest = (timestamp) => (a, b) =>
+  String(timestamp(b) || '').localeCompare(String(timestamp(a) || ''));
+
+export const latestRequestUpdate = (request) =>
+  request.reviewed_at || request.verified_at || request.submitted_at || request.request_date;
+
+function orderBalance(order, receipts) {
+  const accepted = receipts
+    .filter((receipt) => receipt.purchase_order_id === order.id)
+    .reduce((total, receipt) => total + Number(receipt.accepted_quantity || 0), 0);
+  const cancelled = Number(order.cancelled_quantity || 0);
+  const remaining = Math.max(0, Number((Number(order.quantity) - accepted - cancelled).toFixed(3)));
+  return { accepted, cancelled, remaining };
+}
+
+export function materialRequestWorkflow(request, records) {
+  const orders = (records.purchase_orders || [])
+    .filter((order) => order.request_id === request.id)
+    .sort(byLatest((order) => order.issued_at || order.po_date));
+  const order = orders.find((row) => row.status !== 'Cancelled');
+  const receipts = (records.goods_receipts || [])
+    .filter((receipt) => orders.some((row) => row.id === receipt.purchase_order_id))
+    .sort(byLatest((receipt) => receipt.received_at || receipt.receipt_date));
+  const issues = (records.stock_issues || [])
+    .filter((issue) => issue.request_id === request.id)
+    .sort(byLatest((issue) => issue.created_at || issue.transaction_date));
+  const bills = (records.supplier_bills || []).filter((bill) =>
+    orders.some((row) => row.id === bill.purchase_order_id && row.status !== 'Cancelled'),
+  );
+  const rfqs = (records.rfqs || []).filter((row) => row.request_id === request.id);
+  const rfq = activeRequestRfq(rfqs, request.id);
+  const rejected = ['Rejected', 'Cancelled'].includes(request.status);
+  const approved = request.status === 'Approved' || Boolean(order);
+  const balance = order && orderBalance(order, receipts);
+  const issued = issues.reduce((total, issue) => total + Number(issue.quantity || 0), 0);
+  const controlled = Number(
+    request.approved_quantity ?? request.verified_quantity ?? request.quantity,
+  );
+  const remainingIssue = Math.max(
+    0,
+    Number(((order ? balance.accepted : controlled) - issued).toFixed(6)),
+  );
+  const awaitingDelivery = order?.status === 'Issued' && balance.remaining > 0;
+  const deliveryClosed = order?.status === 'Closed' && !balance.accepted;
+  const activeBills = bills.filter((bill) => bill.status !== 'Voided');
+  const settled =
+    activeBills.length > 0 &&
+    activeBills.every(
+      (bill) =>
+        bill.status === 'Posted' && bill.outstanding != null && Number(bill.outstanding) === 0,
+    );
+  const open = !rejected && (!order || awaitingDelivery);
+  const amount = (quantity) => `${q(quantity)} ${request.unit || ''}`.trim();
+  const sourcing = {
+    Open: [
+      'Record supplier quotations',
+      'Procurement team',
+      'Enter supplier offers before comparing them.',
+    ],
+    Evaluation: [
+      'Compare supplier quotations',
+      'Procurement team',
+      'Compare the offers and recommend a supplier.',
+    ],
+    'Pending Award': [
+      'Review supplier award',
+      'Sourcing approver',
+      'Review the recommended supplier.',
+    ],
+    Awarded: [
+      'Create purchase order',
+      'Purchase order issuer',
+      'Create the order from the approved award.',
+    ],
+  }[rfq?.status];
+  let step, next;
+  if (rejected) {
+    step = 1;
+    next = ['Request closed', '', 'The request was ' + request.status.toLowerCase() + '.'];
+  } else if (!approved) {
+    step = 1;
+    next =
+      request.status === 'Head Office Review'
+        ? ['Head Office approval required', 'Head Office approver', 'Review the verified quantity.']
+        : [
+            'Project verification required',
+            'Project Manager',
+            'Confirm the specification, quantity and site requirement.',
+          ];
+  } else if (!order) {
+    step = rfq?.status === 'Awarded' ? 3 : 2;
+    next = sourcing || [
+      'Arrange supplier purchase',
+      'Procurement team',
+      'Start sourcing or create a direct purchase order.',
+    ];
+  } else if (awaitingDelivery) {
+    step = 4;
+    next = [
+      'Awaiting supplier delivery',
+      'Supplier / Storekeeper',
+      `${amount(balance.accepted)} accepted · ${amount(balance.remaining)} still due.`,
+    ];
+  } else if (deliveryClosed) {
+    step = 4;
+    next = ['Delivery closed', '', 'No stock was accepted against the order.'];
+  } else {
+    step = 5;
+    next = [
+      balance.cancelled ? 'Delivery closed with balance cancelled' : 'Delivery completed',
+      '',
+      `${amount(balance.accepted)} accepted into stock. Track handovers in Stock issue and supplier invoices in Accounts.`,
+    ];
+  }
+  const stages = [
+    ['Request', 'Submitted'],
+    ['Approval', approved ? 'Approved' : request.status],
+    [
+      'Sourcing',
+      order && !rfq
+        ? 'Direct order'
+        : rfq?.status || (rfqs.length ? 'No active RFQ' : 'Not started'),
+    ],
+    ['Purchase order', order ? order.po_no : 'Not issued'],
+    [
+      'Delivery',
+      order
+        ? `${amount(balance.accepted)} accepted${awaitingDelivery ? ' · ' + amount(balance.remaining) + ' due' : ''}${balance.cancelled ? ' · ' + amount(balance.cancelled) + ' cancelled' : ''}`
+        : 'Not received',
+    ],
+    [
+      'Site issue',
+      issued > 0
+        ? `${amount(issued)} issued${remainingIssue ? ' · ' + amount(remainingIssue) + ' remaining' : ''}`
+        : 'Tracked in Stock issue',
+    ],
+    ['Payment', settled ? 'Paid' : activeBills.length ? 'Invoice linked' : 'No invoice visible'],
+  ];
+  const updatedAt = [
+    latestRequestUpdate(request),
+    rfq?.reviewed_at || rfq?.recommended_at || rfq?.created_at,
+    order?.issued_at || order?.po_date,
+    receipts[0]?.received_at || receipts[0]?.receipt_date,
+    issues[0]?.created_at || issues[0]?.transaction_date,
+  ]
+    .filter(Boolean)
+    .sort()
+    .at(-1);
+  return {
+    orders,
+    order,
+    receipts,
+    issues,
+    bills,
+    rfq,
+    rejected,
+    approved,
+    controlled,
+    issued,
+    remainingIssue,
+    settled,
+    balance,
+    deliveryClosed,
+    open,
+    step,
+    next,
+    stages,
+    updatedAt,
+  };
+}
+
 export function procurementView({
   records,
   projects,
@@ -119,6 +293,7 @@ export function procurementView({
   user,
   section = null,
   showDeliveryQueue = section === 'Goods receipts',
+  showSourcingQueue = false,
 }) {
   const requests = records.requests || [],
     orders = records.purchase_orders || [],
@@ -131,17 +306,21 @@ export function procurementView({
       0,
     ),
     accepted = receipts.reduce((n, r) => n + Number(r.accepted_quantity), 0);
-  const requestCards = [...requests]
-    .sort((a, b) => d(b.request_date).localeCompare(d(a.request_date)))
-    .map((r) => {
-      const linkedOrder = orders.find((o) => o.request_id === r.id && o.status !== 'Cancelled'),
-        activeRfq = activeRequestRfq(rfqs, r.id),
-        issued = (records.stock_issues || [])
-          .filter((t) => t.request_id === r.id)
-          .reduce((n, t) => n + Number(t.quantity), 0);
-      const controlled = r.approved_quantity ?? r.verified_quantity ?? r.quantity,
-        project = projects.find((p) => p.id === r.project_id),
-        progress = Math.min(100, Number(controlled) > 0 ? (issued / Number(controlled)) * 100 : 0),
+  const requestCards = requests
+    .map((request) => ({ request, workflow: materialRequestWorkflow(request, records) }))
+    .sort(byLatest(({ workflow }) => workflow.updatedAt))
+    .map(({ request: r, workflow }) => {
+      const {
+        order: linkedOrder,
+        rfq: activeRfq,
+        controlled,
+        issued,
+        balance,
+        remainingIssue,
+      } = workflow;
+      const project = projects.find((p) => p.id === r.project_id),
+        issueTarget = balance ? balance.accepted : controlled,
+        progress = Math.min(100, issueTarget > 0 ? (issued / issueTarget) * 100 : 0),
         reviewAction = materialRequestReviewAction(r, records, user),
         rfqActions = activeRfq
           ? sourcingActions(
@@ -164,23 +343,32 @@ export function procurementView({
               : linkedOrder?.status === 'Issued' && records.can_receive
                 ? `<button class="btn" data-receive-po="${linkedOrder.id}">Receive delivery</button>`
                 : '';
-      return `<article class="material-request-card"><header><div><button class="request-number" data-demand-detail="${r.id}">${e(r.request_no)}</button><span>${d(r.request_date)} · Required by ${d(r.required_date)}</span></div>${badge(r.status)}</header><div class="material-request-card-body"><section class="request-item"><small>Requested item</small><h3>${e(r.item_description)}</h3><p>${e(r.specification || 'No specification entered')}</p><div class="request-tags"><span>${e(project?.name || 'Project')}</span><span>${e(r.priority || 'Normal')} priority</span><span>${e(r.work_reference || r.purpose || 'No work reference')}</span></div></section><section class="request-quantity"><small>Controlled quantity</small><strong>${q(controlled)} <span>${e(r.unit)}</span></strong><p>Originally requested: ${q(r.quantity)} ${e(r.unit)}</p><div class="request-issue-progress"><span style="width:${progress}%"></span></div><p>${q(issued)} issued · ${q(Math.max(0, Number(controlled) - issued))} remaining</p></section><section class="request-owner"><small>Submitted by</small><strong>${e(r.submitted_by_name || 'Not recorded')}</strong><p>${activeRfq ? `${e(activeRfq.rfq_no)} · ${e(activeRfq.status)}` : linkedOrder ? `${e(linkedOrder.po_no)} · ${linkedOrder.status === 'Issued' ? 'Awaiting delivery' : 'Received into site stock'}` : 'Next step shown in Actions'}</p></section></div><footer><div class="request-related">${linkedOrder ? `<button class="linkbutton" data-view-po="${linkedOrder.id}">View purchase order</button>` : ''}${linkedOrder?.status === 'Closed' ? '<span>Delivery received · ready for stock issue</span>' : ''}${rfqActions?.related || ''}</div><div class="request-actions"><button class="btn secondary" data-demand-detail="${r.id}">Track request</button>${primaryAction}${!linkedOrder && rfqActions ? rfqActions.next : ''}</div></footer></article>`;
+      return {
+        open: workflow.open,
+        sourcing: workflow.open && [2, 3].includes(workflow.step),
+        html: `<article class="material-request-card" data-record-id="${e(r.id)}"><header><div><button class="request-number" data-demand-detail="${e(r.id)}">${e(r.request_no)}</button><span>${d(r.request_date)} · Required by ${d(r.required_date)}</span></div>${badge(r.status)}</header>
+          <div class="material-request-card-body">
+            <section class="request-item"><h3>${e(r.item_description)}</h3><p>${e(r.specification)}</p><div class="request-tags"><span>${e(project?.name || 'Project')}</span><span>${e(r.priority || 'Normal')} priority</span></div></section>
+            <section class="request-quantity"><small>${workflow.approved ? 'Approved quantity' : 'Requested quantity'}</small><strong>${q(controlled)} <span>${e(r.unit)}</span></strong>
+              ${balance ? `<p>${q(balance.accepted)} accepted${balance.remaining && linkedOrder.status === 'Issued' ? ' · ' + q(balance.remaining) + ' due from supplier' : ''}${balance.cancelled ? ' · ' + q(balance.cancelled) + ' cancelled' : ''}</p>` : ''}
+              ${issueTarget > 0 && issued > 0 ? `<div class="request-issue-progress"><span style="width:${progress}%"></span></div><p>${q(issued)} issued${remainingIssue > 0 ? ' · ' + q(remainingIssue) + ' left to issue' : ''}</p>` : ''}
+            </section>
+            <section class="request-owner"><small>${workflow.open ? 'Next step' : 'Outcome'}</small><strong>${e(workflow.next[0])}</strong><p>${e(workflow.next[1])}</p>${workflow.updatedAt ? `<p>Updated ${d(workflow.updatedAt)}</p>` : ''}</section>
+          </div><footer><div class="request-related">${linkedOrder ? `<button class="linkbutton" data-view-po="${e(linkedOrder.id)}">View purchase order</button>` : ''}${rfqActions?.related || ''}</div><div class="request-actions"><button class="btn secondary" data-demand-detail="${e(r.id)}">Track request</button>${primaryAction}${!linkedOrder && rfqActions ? rfqActions.next : ''}</div></footer></article>`,
+      };
     });
+  const sourcingQueue = showSourcingQueue ? requestCards.filter((row) => row.sourcing) : [];
   const orderRows = [...orders]
-    .sort((a, b) => d(b.po_date).localeCompare(d(a.po_date)))
+    .sort(byLatest((order) => order.issued_at || order.po_date))
     .map((order) => {
       const request = requests.find((row) => row.id === order.request_id);
       const project = projects.find((row) => row.id === order.project_id);
-      const received = receipts
-        .filter((row) => row.purchase_order_id === order.id)
-        .reduce((sum, row) => sum + Number(row.accepted_quantity), 0);
-      const cancelled = Number(order.cancelled_quantity || 0);
-      const pending = Math.max(0, Number(order.quantity) - received - cancelled);
+      const { accepted: received, cancelled, remaining: pending } = orderBalance(order, receipts);
       const withUnit = (amount) => `${q(amount)}${request?.unit ? ' ' + e(request.unit) : ''}`;
       const details = records.can_view_cost
         ? purchaseOrderDetails({ order, request, project })
         : null;
-      return `<tr data-date-from="${e(d(order.po_date))}" data-date-to="${e(d(order.delivery_date))}">
+      return `<tr data-record-id="${e(order.id)}" data-date-from="${e(d(order.po_date))}" data-date-to="${e(d(order.delivery_date))}">
         <td><a class="report-link register-reference" data-export-line href="#materials" data-view-po="${e(order.id)}">${e(order.po_no)}</a>
           <dl class="register-facts">
             <div><dt>PO date</dt> <dd data-export-line="PO date">${e(d(order.po_date) || '—')}</dd></div>
@@ -215,7 +403,7 @@ export function procurementView({
       </tr>`;
     });
   const receiptRows = [...receipts]
-    .sort((a, b) => d(b.receipt_date).localeCompare(d(a.receipt_date)))
+    .sort(byLatest((receipt) => receipt.received_at || receipt.receipt_date))
     .map((receipt) => {
       const order = orders.find((row) => row.id === receipt.purchase_order_id);
       const request = requests.find((row) => row.id === order?.request_id);
@@ -228,7 +416,7 @@ export function procurementView({
           : receipt.remaining_action === 'Complete'
             ? 'Delivery complete'
             : 'Balance pending';
-      return `<tr data-date-from="${e(d(receipt.receipt_date))}" data-date-to="${e(d(receipt.expected_delivery_date))}">
+      return `<tr data-record-id="${e(receipt.id)}" data-date-from="${e(d(receipt.receipt_date))}" data-date-to="${e(d(receipt.expected_delivery_date))}">
         <td><strong class="register-primary register-reference" data-export-line>${e(receipt.grn_no)}</strong>
           <dl class="register-facts">
             <div><dt>Received</dt> <dd data-export-line="Received">${e(d(receipt.receipt_date) || '—')}</dd></div>
@@ -277,14 +465,15 @@ export function procurementView({
       ? `<section class="card material-deliveries"><h2>Deliveries to verify</h2>${
           orders
             .filter((o) => o.status === 'Issued')
+            .sort(byLatest((o) => o.issued_at || o.po_date))
             .map(
               (o) =>
-                `<div class="delivery-queue-row"><div><strong>${e(o.po_no)}</strong><span>${e(o.supplier_name)}</span></div>${records.can_receive ? `<button type="button" class="btn secondary" data-receive-po="${e(o.id)}">Receive & verify</button>` : ''}</div>`,
+                `<div class="delivery-queue-row"><div><strong>${e(o.po_no)}</strong><span>${e(o.supplier_name)} · ${q(orderBalance(o, receipts).remaining)} due</span></div>${records.can_receive ? `<button type="button" class="btn secondary" data-receive-po="${e(o.id)}">Receive & verify</button>` : ''}</div>`,
             )
             .join('') || '<p>No open deliveries.</p>'
         }</section>`
       : ''
-  }${[
+  }${showSourcingQueue ? `<section class="card procurement-card"><div class="card-head"><h2>Approved requests to source or order</h2></div><div class="material-request-list">${sourcingQueue.map((row) => row.html).join('') || '<p class="empty">No approved requests are waiting for sourcing or an order.</p>'}</div></section>` : ''}${[
     [
       'Material requests',
       ['Request / dates', 'Item / project', 'Quantity', 'Status', 'Action'],
@@ -311,7 +500,7 @@ export function procurementView({
         'Material & supplier',
         'Quantities',
         'Store & receiver',
-        'Delivery balance',
+        'Decision at receipt',
       ],
       receiptRows,
       'No goods received yet.',
@@ -320,7 +509,20 @@ export function procurementView({
     .filter(([title]) => !section || title === section)
     .map(([title, heads, rows, empty]) =>
       title === 'Material requests'
-        ? `<section class="card procurement-card material-request-register"><div class="card-head"><div><h2>${title}</h2><p>Requests, approvals, sourcing and delivery status in one clear view</p></div><span class="request-count">${rows.length} request${rows.length === 1 ? '' : 's'}</span></div><div class="material-request-list">${rows.join('') || `<p class="empty">${empty}</p>`}</div></section>`
+        ? `<section class="card procurement-card material-request-register"><div class="card-head"><div><h2>${title}</h2></div></div><div class="material-request-list"><h3>In progress</h3>${
+            rows
+              .filter((row) => row.open)
+              .map((row) => row.html)
+              .join('') ||
+            `<p class="empty">${rows.length ? 'No requests in progress.' : empty}</p>`
+          }</div>${
+            rows.some((row) => !row.open)
+              ? `<details class="material-request-history"><summary>Closed requests · ${rows.filter((row) => !row.open).length}</summary><div class="material-request-list">${rows
+                  .filter((row) => !row.open)
+                  .map((row) => row.html)
+                  .join('')}</div></details>`
+              : ''
+          }</section>`
         : `<section class="card procurement-card procurement-register"><div class="card-head"><div><h2>${title}</h2></div></div><div class="table-wrap"><table aria-label="${title}" data-export-layout="register" class="procurement-register-table ${title === 'Purchase orders' ? 'po-register-table' : 'grn-register-table'}"><thead><tr>${heads.map((h) => `<th scope="col">${h}</th>`).join('')}</tr></thead><tbody>${rows.join('') || `<tr><td class="empty" colspan="${heads.length}">${empty}</td></tr>`}</tbody></table></div></section>`,
     )
     .join('')}`;
@@ -545,12 +747,31 @@ export function bindProcurement({
       .join('');
     open(
       'Request stock for site work',
-      `<label class="field wide">Store stock item<select name="material_id" required><option value="">Select available stock item / store</option>${options}</select></label><label class="field">Request date<input name="request_date" type="date" value="${new Date().toISOString().slice(0, 10)}" required></label><label class="field">Required date<input name="required_date" type="date" value="${new Date().toISOString().slice(0, 10)}" required></label><label class="field">Quantity needed<input name="quantity" type="number" min="0.000001" step="0.000001" required></label><label class="field">Receiving team / responsible person<input name="recipient" maxlength="200" required></label><label class="field wide">Site activity / work location<textarea name="purpose" maxlength="1000" required></textarea></label><p class="accounts-note wide">The request number is automatic. No stock is deducted until the storekeeper issues material. If stock is unavailable, arrange a purchase or transfer first.</p>`,
+      `<label class="field wide">Store stock item<select name="material_id" required><option value="">Select available stock item / store</option>${options}</select></label><label class="field wide">Work stage<select name="milestone_id" required disabled></select></label><label class="field">Request date<input name="request_date" type="date" value="${new Date().toISOString().slice(0, 10)}" required></label><label class="field">Required date<input name="required_date" type="date" value="${new Date().toISOString().slice(0, 10)}" required></label><label class="field">Quantity needed<input name="quantity" type="number" min="0.000001" step="0.000001" required></label><label class="field">Receiving team / responsible person<input name="recipient" maxlength="200" required></label><label class="field wide">Site activity / work location<textarea name="purpose" maxlength="1000" required></textarea></label><p class="accounts-note wide">The request number is automatic. No stock is deducted until the storekeeper issues material. If stock is unavailable, arrange a purchase or transfer first.</p>`,
       'procurement/store-requests',
       'Stock request sent to storekeeper',
     );
-    if (materials.length === 1)
-      document.querySelector('#procurement-form').elements.material_id.value = materials[0].id;
+    const { material_id: item, milestone_id: stage } =
+      document.querySelector('#procurement-form').elements;
+    const updateStages = () => {
+      const projectId = materials.find((material) => material.id === item.value)?.project_id;
+      const { stages, preferred } = workStageOptions(
+        (records.store_stages || []).filter((row) => row.project_id === projectId),
+        kathmanduToday(),
+      );
+      const previous = stage.value;
+      stage.disabled = !projectId;
+      stage.innerHTML = !projectId
+        ? '<option value="">Select a stock item first</option>'
+        : `${stages.length ? '<option value="">Select a work stage</option>' : ''}
+          ${stages.map((row) => `<option value="${e(row.id)}">${e(row.title)}${preferred.includes(row) ? ' · Running' : ''} · ${d(row.start_date)} → ${d(row.end_date)}</option>`).join('')}
+          <option value="general">General site work</option>`;
+      if (stages.some((row) => row.id === previous)) stage.value = previous;
+      else if (preferred.length === 1) stage.value = preferred[0].id;
+    };
+    if (materials.length === 1) item.value = materials[0].id;
+    item.onchange = updateStages;
+    updateStages();
   });
   document.querySelectorAll('[data-store-issue]').forEach(
     (button) =>
@@ -563,7 +784,7 @@ export function bindProcurement({
           balance = Math.max(0, Number(r.quantity) - issued);
         open(
           'Storekeeper · issue material',
-          `<input type="hidden" name="action" value="issue"><div class="summary-note wide"><strong>${e(r.request_no)} · ${e(m?.name)}</strong><br>Requested by ${e(r.requested_by_name)} · ${e(r.purpose)}<br>Receiving team: ${e(r.recipient)}<br>Store: ${e(m?.store_location)} · Available ${q(m?.stock)} ${e(m?.unit)}<br>Request balance: ${q(balance)} ${e(m?.unit)}</div><label class="field">Quantity handed over<input name="quantity" type="number" min="0.000001" step="0.000001" max="${Math.min(balance, Number(m?.stock || 0))}" required></label><label class="field">Issue date<input name="transaction_date" type="date" value="${new Date().toISOString().slice(0, 10)}" required></label><label class="field">Issue slip<input name="reference" value="ISS-${Date.now().toString(36).toUpperCase()}" maxlength="100" required></label><label class="field wide">Handover remarks<textarea name="note" maxlength="1000"></textarea></label><p class="accounts-note wide">This deducts store stock once and opens custody with the receiving team. Record actual consumption, waste or physical returns under Issues & site use.</p>`,
+          `<input type="hidden" name="action" value="issue"><div class="summary-note wide"><strong>${e(r.request_no)} · ${e(m?.name)}</strong><br>Requested by ${e(r.requested_by_name)} · ${e(r.purpose)}<br>Work stage: ${e(r.stage_title || 'No stage recorded')}<br>Receiving team: ${e(r.recipient)}<br>Store: ${e(m?.store_location)} · Available ${q(m?.stock)} ${e(m?.unit)}<br>Request balance: ${q(balance)} ${e(m?.unit)}</div><label class="field">Quantity handed over<input name="quantity" type="number" min="0.000001" step="0.000001" max="${Math.min(balance, Number(m?.stock || 0))}" required></label><label class="field">Issue date<input name="transaction_date" type="date" value="${new Date().toISOString().slice(0, 10)}" required></label><label class="field">Issue slip<input name="reference" value="ISS-${Date.now().toString(36).toUpperCase()}" maxlength="100" required></label><label class="field wide">Handover remarks<textarea name="note" maxlength="1000"></textarea></label><p class="accounts-note wide">This deducts store stock once and opens custody with the receiving team. Record actual consumption, waste or physical returns under Issues & site use.</p>`,
           'procurement/store-requests/' + r.id,
           'Material handed over and stock updated',
           'PATCH',
@@ -593,7 +814,7 @@ export function bindProcurement({
         const r = storeRequests.find((r) => r.id === button.dataset.storeHistory),
           m = materials.find((m) => m.id === r.material_id);
         modal(
-          `<div class="modal-header"><div><h2>${e(r.request_no)} · Handover history</h2><p>${e(m?.name)} · ${e(m?.store_location)}</p></div><button type="button" data-close>×</button></div><div class="detail-body" style="display:block;overflow:auto;padding:20px"><p>Requested by <strong>${e(r.requested_by_name)}</strong> · ${d(r.request_date)}<br>Work: ${e(r.purpose)}<br>Receiving team: ${e(r.recipient)}<br>Status: ${e(r.status)}</p>${
+          `<div class="modal-header"><div><h2>${e(r.request_no)} · Handover history</h2><p>${e(m?.name)} · ${e(m?.store_location)}</p></div><button type="button" data-close>×</button></div><div class="detail-body" style="display:block;overflow:auto;padding:20px"><p>Requested by <strong>${e(r.requested_by_name)}</strong> · ${d(r.request_date)}<br>Work stage: ${e(r.stage_title || 'No stage recorded')}<br>Work: ${e(r.purpose)}<br>Receiving team: ${e(r.recipient)}<br>Status: ${e(r.status)}</p>${
             storeIssues
               .filter((t) => t.store_request_id === r.id)
               .map(
@@ -728,105 +949,43 @@ export function bindProcurement({
     (b) =>
       (b.onclick = () => {
         const r = records.requests.find((x) => x.id === b.dataset.demandDetail),
-          orders = records.purchase_orders.filter((o) => o.request_id === r.id),
-          receipts = records.goods_receipts.filter((g) =>
-            orders.some((o) => o.id === g.purchase_order_id),
-          ),
-          issues = (records.stock_issues || []).filter((t) => t.request_id === r.id),
-          rfqs = (records.rfqs || []).filter((rfq) => rfq.request_id === r.id),
-          activeRfq = activeRequestRfq(rfqs, r.id),
-          bills = (records.supplier_bills || []).filter((bill) =>
-            orders.some((order) => order.id === bill.purchase_order_id),
-          ),
-          rejected = ['Rejected', 'Cancelled'].includes(r.status),
-          approved = r.status === 'Approved' || rfqs.length > 0 || orders.length > 0,
-          currentStep = rejected
-            ? 1
-            : !approved
-              ? 1
-              : !orders.length
-                ? activeRfq?.status === 'Awarded'
-                  ? 3
-                  : 2
-                : !receipts.length
-                  ? 4
-                  : !issues.length
-                    ? 5
-                    : 6,
-          sourcingStep = {
-            Open: {
-              label: 'Record supplier quotations',
-              owner: 'Procurement team',
-              note: 'Use Record quotation on the material request to enter a supplier offer.',
-            },
-            Evaluation: {
-              label: 'Compare supplier quotations',
-              owner: 'Procurement team',
-              note: 'Record any remaining offers, then compare and recommend a supplier.',
-            },
-            'Pending Award': {
-              label: 'Review supplier award',
-              owner: 'Sourcing approver',
-              note: 'Review the recommended supplier and approve or reject the award.',
-            },
-            Awarded: {
-              label: 'Create purchase order',
-              owner: 'Purchase order issuer',
-              note: 'Create the purchase order from the approved supplier award.',
-            },
-          }[activeRfq?.status],
-          nextAction = rejected
-            ? {
-                label: 'Request closed',
-                owner: 'Submitter',
-                note: 'Create a revised request if the material is still required.',
-              }
-            : r.status === 'Pending Verification'
-              ? {
-                  label: 'Project verification required',
-                  owner: 'Project Manager',
-                  note: 'Confirm specification, quantity, priority and site requirement.',
-                }
-              : r.status === 'Head Office Review'
-                ? {
-                    label: 'Head Office approval required',
-                    owner: 'Head Office approver',
-                    note: 'Approve the verified quantity or return it with a reason.',
-                  }
-                : !orders.length
-                  ? sourcingStep || {
-                      label: 'Start supplier sourcing',
-                      owner: 'Procurement team',
-                      note: 'Open an RFQ or prepare a direct purchase order.',
-                    }
-                  : !receipts.length
-                    ? {
-                        label: 'Awaiting supplier delivery',
-                        owner: 'Supplier / Storekeeper',
-                        note: 'Verify delivery and record the goods receipt.',
-                      }
-                    : !issues.length
-                      ? {
-                          label: 'Ready for site issue',
-                          owner: 'Storekeeper',
-                          note: 'Issue accepted stock to the named work team.',
-                        }
-                      : {
-                          label: 'Material issued to work',
-                          owner: 'Site team / Accounts',
-                          note: 'Record usage in daily progress and complete invoice matching.',
-                        },
-          stages = [
-            ['Request', 'Submitted'],
-            ['Approval', rejected ? 'Closed' : approved ? 'Approved' : r.status],
-            ['Sourcing', activeRfq?.status || (rfqs.length ? 'No active RFQ' : 'Not started')],
-            ['Purchase order', orders.length ? 'PO issued' : 'Not started'],
-            ['Delivery', receipts.length ? 'Received' : 'Not received'],
-            ['Site issue', issues.length ? 'Issued' : 'Not issued'],
-            ['Payment', bills.length ? bills[0].status : 'Not linked'],
-          ];
+          workflow = materialRequestWorkflow(r, records),
+          { orders, receipts, issues, bills, approved, rejected, stages, step } = workflow,
+          [label, owner, note] = workflow.next;
         modal(
-          `<div class="modal-header tracking-header"><div><span class="tracking-eyebrow">Material request tracking</span><h2>${e(r.request_no)}</h2><p>${e(r.item_description)} · ${e(projects.find((p) => p.id === r.project_id)?.name)}</p></div><button data-close aria-label="Close tracking">×</button></div><div class="detail-body material-tracking"><section class="tracking-current ${rejected ? 'is-rejected' : ''}"><div><small>Current stage</small><h3>${e(nextAction.label)}</h3><p>${e(nextAction.note)}</p></div><div><small>Action owner</small><strong>${e(nextAction.owner)}</strong></div></section><ol class="tracking-steps">${stages.map(([label, detail], index) => `<li class="${index < currentStep ? 'is-complete' : index === currentStep ? (rejected ? 'is-rejected' : 'is-current') : 'is-upcoming'}"><span class="tracking-step-marker">${index < currentStep ? '✓' : index + 1}</span><div><strong>${e(label)}</strong><small>${e(detail)}</small></div></li>`).join('')}</ol><section class="tracking-request-summary"><div><small>Quantity</small><strong>${q(r.quantity)} ${e(r.unit)}</strong></div><div><small>Priority</small><strong>${e(r.priority || 'Normal')}</strong></div><div><small>Required by</small><strong>${d(r.required_date)}</strong></div><div><small>Submitted by</small><strong>${e(r.submitted_by_name)}</strong></div></section><div class="tracking-detail-grid"><section><h3>Request details</h3><p><strong>${e(r.specification || 'No specification entered')}</strong></p><p>${e(r.purpose || 'No purpose entered')}</p><small>Work reference: ${e(r.work_reference || 'Not entered')}</small></section><section><h3>Approval record</h3><p>${badge(r.status)} ${r.reviewed_by_name ? `Reviewed by ${e(r.reviewed_by_name)}` : `Awaiting ${e(nextAction.owner)}`}</p>${r.review_note ? `<p>${e(r.review_note)}</p>` : ''}</section><section><h3>Purchase orders</h3>${orders.map((o) => `<p><strong>${e(o.po_no)} · ${e(o.supplier_name)}</strong><br>${q(o.quantity)} ${e(r.unit)} · ${e(o.status)}</p>`).join('') || '<p class="tracking-empty">No purchase order created yet.</p>'}</section><section><h3>Goods received</h3>${receipts.map((g) => `<p><strong>${e(g.grn_no)} · ${d(g.receipt_date)}</strong><br>${q(g.accepted_quantity)} accepted · ${q(g.rejected_quantity)} rejected · ${e(g.received_by_name)}</p>`).join('') || '<p class="tracking-empty">No delivery received yet.</p>'}</section><section><h3>Stock issued to work</h3>${issues.map((t) => `<p><strong>${d(t.transaction_date)} · ${e(t.reference)}</strong><br>${q(t.quantity)} ${e(r.unit)} · Received by ${e(t.party)}</p>`).join('') || '<p class="tracking-empty">No material issued to work yet.</p>'}</section><section><h3>Invoice and payment</h3>${
+          `<div class="modal-header tracking-header"><div><span class="tracking-eyebrow">Material request tracking</span><h2>${e(r.request_no)}</h2><p>${e(r.item_description)} · ${e(projects.find((p) => p.id === r.project_id)?.name)}</p></div><button data-close aria-label="Close tracking">×</button></div><div class="detail-body material-tracking"><section class="tracking-current ${workflow.open ? 'is-pending' : rejected ? 'is-rejected' : 'is-closed'}"><div><small>${workflow.open ? 'Current stage' : 'Outcome'}</small><h3>${e(label)}</h3><p>${e(note)}</p></div>${owner ? `<div><small>Action owner</small><strong>${e(owner)}</strong></div>` : ''}</section><ol class="tracking-steps">${stages
+            .map(([title, detail], index) => {
+              const state =
+                index === 5 && workflow.issued > 0
+                  ? workflow.remainingIssue > 0
+                    ? 'pending'
+                    : 'complete'
+                  : index === 6 && workflow.settled
+                    ? 'complete'
+                    : index < step
+                      ? 'complete'
+                      : index === step && workflow.open
+                        ? 'current'
+                        : index === step && (rejected || workflow.deliveryClosed)
+                          ? 'rejected'
+                          : 'upcoming';
+              const status = {
+                complete: 'Completed',
+                current: 'Pending',
+                pending: 'Pending',
+                rejected: 'Closed',
+                upcoming:
+                  rejected || workflow.deliveryClosed
+                    ? 'Not applicable'
+                    : !workflow.open
+                      ? 'Separate register'
+                      : 'Upcoming',
+              }[state];
+              return `<li class="is-${state}"${state === 'current' ? ' aria-current="step"' : ''}><span class="tracking-step-marker" aria-hidden="true">${state === 'complete' ? '✓' : index + 1}</span><div><strong>${e(title)}</strong><span class="tracking-step-state">${status}</span><small>${e(detail)}</small></div></li>`;
+            })
+            .join(
+              '',
+            )}</ol><section class="tracking-request-summary"><div><small>Quantity</small><strong>${q(r.quantity)} ${e(r.unit)}</strong></div><div><small>Priority</small><strong>${e(r.priority || 'Normal')}</strong></div><div><small>Required by</small><strong>${d(r.required_date)}</strong></div><div><small>Submitted by</small><strong>${e(r.submitted_by_name)}</strong></div></section><div class="tracking-detail-grid"><section><h3>Request details</h3><p><strong>${e(r.specification || 'No specification entered')}</strong></p><p>${e(r.purpose || 'No purpose entered')}</p><small>Work reference: ${e(r.work_reference || 'Not entered')}</small></section><section><h3>Approval record</h3><p>${badge(r.status)} ${r.reviewed_by_name ? `Reviewed by ${e(r.reviewed_by_name)}` : !approved && !rejected ? `Awaiting ${e(owner)}` : ''}</p>${r.review_note ? `<p>${e(r.review_note)}</p>` : ''}</section><section><h3>Purchase orders</h3>${orders.map((o) => `<p><strong>${e(o.po_no)} · ${e(o.supplier_name)}</strong><br>${q(o.quantity)} ${e(r.unit)} · ${e(o.status)}</p>`).join('') || '<p class="tracking-empty">No purchase order created yet.</p>'}</section><section><h3>Goods received</h3>${receipts.map((g) => `<p><strong>${e(g.grn_no)} · ${d(g.receipt_date)}</strong><br>${q(g.accepted_quantity)} accepted · ${q(g.rejected_quantity)} rejected · ${e(g.received_by_name)}</p>`).join('') || '<p class="tracking-empty">No delivery received yet.</p>'}</section><section><h3>Stock issued to work</h3>${issues.map((t) => `<p><strong>${d(t.transaction_date)} · ${e(t.reference)}</strong><br>${q(t.quantity)} ${e(r.unit)} · Received by ${e(t.party)}</p>`).join('') || '<p class="tracking-empty">No material issued to work yet.</p>'}</section><section><h3>Invoice and payment</h3>${
             bills
               .map(
                 (b) =>
@@ -1003,13 +1162,9 @@ export function bindProcurement({
     (b) =>
       (b.onclick = () => {
         const o = records.purchase_orders.find((x) => x.id === b.dataset.receivePo),
-          prior = (records.goods_receipts || [])
-            .filter((g) => g.purchase_order_id === o.id)
-            .reduce((n, g) => n + Number(g.accepted_quantity), 0),
-          outstanding = Math.max(
-            0,
-            Math.round((Number(o.quantity) - prior - Number(o.cancelled_quantity || 0)) * 1000) /
-              1000,
+          { accepted: prior, remaining: outstanding } = orderBalance(
+            o,
+            records.goods_receipts || [],
           ),
           request = records.requests.find((r) => r.id === o.request_id),
           available = materials.filter(
@@ -1108,19 +1263,24 @@ export function storeRequestsView({ records, materials, projects, user }) {
   const requests = records.store_requests || [],
     issues = records.store_issues || [],
     name = (id) => projects.find((p) => p.id === id)?.name || 'Project';
-  return `<section class="card"><div class="card-head"><div><h2>Store requests for site work</h2><p>Request existing store stock for an activity. The storekeeper records each handover; requesting does not reduce stock.</p></div>${records.can_request_store ? '<button class="btn" id="new-store-request">+ Request stock for work</button>' : ''}</div><div class="summary-note">Purchase requests bring material into the store. These requests authorize the storekeeper to hand available material to a named work team. Office, yard and site locations are shown against each stock item.</div><div class="table-wrap"><table><thead><tr>${['Request / project', 'Material / store', 'Requested / issued / balance', 'Work / recipient', 'Status / requester', 'Actions'].map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${
-    requests
-      .slice()
-      .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
-      .map((r) => {
-        const m = materials.find((m) => m.id === r.material_id),
-          issued = issues
-            .filter((t) => t.store_request_id === r.id)
-            .reduce((n, t) => n + Number(t.quantity), 0),
-          open = ['Pending', 'Partially issued'].includes(r.status);
-        return `<tr data-record-id="${e(r.id)}"><td><strong>${e(r.request_no)}</strong><small>${e(name(r.project_id))} · Required ${d(r.required_date)}</small></td><td>${e(m?.name)}<small>${e(m?.store_location || 'Store')} · Available ${q(m?.stock)} ${e(m?.unit)}</small></td><td>${q(r.quantity)} ${e(m?.unit)}<small>${q(issued)} issued · ${q(Math.max(0, Number(r.quantity) - issued))} ${open ? 'remaining' : 'unissued (closed)'}</small></td><td>${e(r.purpose)}<small>Receive: ${e(r.recipient)}</small></td><td>${badge(r.status)}<small>Requested by ${e(r.requested_by_name)}</small></td><td><button class="linkbutton" data-store-history="${r.id}">View handovers</button>${open && records.can_issue_store && (user?.role === 'director' || r.requested_by !== user?.id) ? `<button class="btn secondary" data-store-issue="${r.id}">Issue to work team</button><button class="linkbutton" data-store-close="${r.id}:reject">Decline / close balance</button>` : ''}${open && (r.requested_by === user?.id || user?.role === 'director') ? `<button class="linkbutton" data-store-close="${r.id}:cancel">Cancel balance</button>` : ''}</td></tr>`;
-      })
-      .join('') ||
-    '<tr><td colspan="6" class="empty">No requests for using store stock yet.</td></tr>'
-  }</tbody></table></div></section>`;
+  const pending = (row) => ['Pending', 'Partially issued'].includes(row.status);
+  const renderTable = (rows, empty) =>
+    `<div class="table-wrap"><table><thead><tr>${['Request / project', 'Material / store', 'Requested / issued / balance', 'Work stage / recipient', 'Status / requester', 'Actions'].map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${
+      rows
+        .sort(byLatest((row) => row.decided_at || row.created_at || row.request_date))
+        .map((r) => {
+          const m = materials.find((m) => m.id === r.material_id),
+            issued = issues
+              .filter((t) => t.store_request_id === r.id)
+              .reduce((n, t) => n + Number(t.quantity), 0),
+            open = pending(r);
+          return `<tr data-record-id="${e(r.id)}"><td><strong>${e(r.request_no)}</strong><small>${e(name(r.project_id))} · Required ${d(r.required_date)}</small></td><td>${e(m?.name)}<small>${e(m?.store_location || 'Store')} · Available ${q(m?.stock)} ${e(m?.unit)}</small></td><td>${q(r.quantity)} ${e(m?.unit)}<small>${q(issued)} issued · ${q(Math.max(0, Number(r.quantity) - issued))} ${open ? 'remaining' : 'unissued (closed)'}</small></td><td><strong>${e(r.stage_title || 'No stage recorded')}</strong><small>${e(r.purpose)}</small><small>Receive: ${e(r.recipient)}</small></td><td>${badge(r.status)}<small>Requested by ${e(r.requested_by_name)}</small></td><td><div class="register-actions">${open && records.can_issue_store && (user?.role === 'director' || canReviewSubmission(user, r.requested_by)) ? `<button class="btn" data-store-issue="${r.id}">Issue to work team</button><button class="linkbutton" data-store-close="${r.id}:reject">Decline / close balance</button>` : ''}${open && (r.requested_by === user?.id || user?.role === 'director') ? `<button class="linkbutton" data-store-close="${r.id}:cancel">Cancel balance</button>` : ''}<button class="btn secondary" data-store-history="${e(r.id)}">View handovers</button></div></td></tr>`;
+        })
+        .join('') || `<tr><td colspan="6" class="empty">${empty}</td></tr>`
+    }</tbody></table></div>`;
+  const closed = requests.filter((row) => !pending(row));
+  return `<section class="card"><div class="card-head"><div><h2>Store requests for site work</h2><p>Request available stock for a work team and record each handover.</p></div>${records.can_request_store ? '<button class="btn" id="new-store-request">+ Request stock for work</button>' : ''}</div>
+    <h3 class="material-work-heading">Awaiting stock issue</h3>${renderTable(requests.filter(pending), 'No stock requests awaiting issue.')}
+    ${closed.length ? `<details class="material-work-history"><summary>Closed stock requests · ${closed.length}</summary>${renderTable(closed, '')}</details>` : ''}
+  </section>`;
 }

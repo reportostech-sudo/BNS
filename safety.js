@@ -1,3 +1,4 @@
+import { canReviewSubmission } from './public/review-access.js';
 import { fieldReceipt } from './field-receipt.js';
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
@@ -216,7 +217,7 @@ export async function createSafety({ pool, memory }) {
             row = structuredClone(existing);
             if (body.action === 'review') {
               if (!can(user, 'approve:safety')) fail('Safety approval access denied', 403);
-              if (row.requested_by === user.id || row.updated_by === user.id)
+              if (!canReviewSubmission(user, row.requested_by, row.updated_by))
                 fail('A different authorized user must review this work', 403);
               if (row.status !== 'Ready for closure')
                 fail('Safety item is not awaiting review', 409);

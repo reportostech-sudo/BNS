@@ -1,8 +1,13 @@
+import { workStageCatalogue } from './work-stage-catalogue.js';
+import { stageParentIds } from './public/stage-hierarchy.js';
+import { workStageRunning } from './public/work-stage-selection.js';
+import { canReviewSubmission } from './public/review-access.js';
 import { saveTaskFiles, removeTaskFiles, readTaskFile } from './task-files.js';
 import { stageFinish, stageCalendars } from './public/stage-calendar.js';
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
 import { submissionReference } from './submission-reference.js';
+import { validateTimelineAllocation } from './package-progress.js';
 import { can, hasCompanyAccountingScope } from './access.js';
 const fail = (m, s = 400) => {
   throw Object.assign(Error(m), { status: s });
@@ -27,6 +32,15 @@ const num = (v, min = 0, max = 999999999999) => {
   if (v == null || v === '' || !Number.isFinite(Number(v)) || Number(v) < min || Number(v) > max)
     fail('Enter a valid non-negative amount or progress');
   return Number(v);
+};
+const projectShare = (value) => {
+  if (value == null || value === '') return null;
+  if (!['number', 'string'].includes(typeof value) || !/^\d{1,3}(\.\d{1,3})?$/.test(String(value)))
+    fail('Enter a project share above 0 and up to 100%, with up to three decimals');
+  const share = Number(value);
+  if (share <= 0 || share > 100)
+    fail('Enter a project share above 0 and up to 100%, with up to three decimals');
+  return share;
 };
 export function validateSchedule(row, others) {
   if (
@@ -106,6 +120,7 @@ export async function createTimeline({ pool, memory, approvalWorkflows }) {
           memory.projects.push(p);
           current = p;
         }
+        if (Object.hasOwn(p, 'opening_progress')) current.opening_progress = p.opening_progress;
         ids.set(p.id, current.id);
       }
       milestones = saved.milestones;
@@ -179,7 +194,12 @@ export async function createTimeline({ pool, memory, approvalWorkflows }) {
     const prev = queue;
     queue = new Promise((r) => (release = r));
     await prev;
-    const snapshot = structuredClone({ milestones, messages, expenses: memory.expenses });
+    const snapshot = structuredClone({
+      milestones,
+      messages,
+      expenses: memory.expenses,
+      projects: memory.projects,
+    });
     try {
       const r = await fn();
       await persist();
@@ -189,6 +209,7 @@ export async function createTimeline({ pool, memory, approvalWorkflows }) {
       messages = snapshot.messages;
       memory.milestone_messages = messages;
       memory.project_milestones = milestones;
+      memory.projects = snapshot.projects;
       memory.expenses = [
         ...snapshot.expenses.filter((row) => row.funding_source !== 'site_advance'),
         ...memory.expenses.filter((row) => row.funding_source === 'site_advance'),
@@ -252,8 +273,110 @@ export async function createTimeline({ pool, memory, approvalWorkflows }) {
     ...m,
     attachments: (m.attachments || []).map(({ file, ...f }) => f),
   });
+  async function recordStart(stage, actual_start, note, user, db) {
+    const row = { ...stage, actual_start, version: Number(stage.version) + 1 };
+    row.history = [
+      ...(stage.history || []),
+      {
+        action: 'Started',
+        actor_name: user.name,
+        actor_role: user.role,
+        at: new Date().toISOString(),
+        actual_start,
+        progress: stage.progress,
+        title: stage.title,
+        start_date: stage.start_date,
+        end_date: stage.end_date,
+        note,
+      },
+    ];
+    await save('project_milestones', row, true, db);
+    if (db)
+      await db.query('INSERT INTO audit_log(user_id,action,entity,entity_id) VALUES($1,$2,$3,$4)', [
+        user.id,
+        'start_stage',
+        'project_milestones',
+        row.id,
+      ]);
+    return row;
+  }
+  async function nextWorkPackage(previousProgress, completed, stages, day, user, db) {
+    if (previousProgress == null || previousProgress >= 100 || completed.actual_finish !== day)
+      return null;
+    const codes = ((await rows('cost_codes', db)) || []).filter(
+      (code) => code.project_id === completed.project_id,
+    );
+    const updated = stages.map((stage) => (stage.id === completed.id ? completed : stage));
+    const parents = stageParentIds(completed.project_id, updated, codes);
+    const parent = parents.get(completed.id);
+    if (!parent) return null;
+    const activeCodes = new Set(
+      codes.filter((code) => code.active !== false).map((code) => code.id),
+    );
+    const remaining = updated.filter(
+      (stage) =>
+        parents.get(stage.id) === parent &&
+        activeCodes.has(stage.cost_code_id) &&
+        Number(stage.progress) < 100,
+    );
+    if (remaining.some((stage) => workStageRunning(stage, day))) return null;
+    const next = remaining
+      .filter((stage) => !stage.actual_start)
+      .sort(
+        (a, b) =>
+          a.start_date.localeCompare(b.start_date) ||
+          a.title.localeCompare(b.title) ||
+          a.id.localeCompare(b.id),
+      )[0];
+    if (!next) return null;
+    const waiting = (next.dependencies || []).some((id) => {
+      const predecessor = updated.find((stage) => stage.id === id);
+      return !predecessor || Number(predecessor.progress) < 100 || predecessor.actual_finish > day;
+    });
+    const started = next.start_date <= day && !next.blocker_reason && !waiting;
+    if (started) {
+      validateSchedule({ ...next, actual_start: day }, updated);
+      await recordStart(next, day, 'Started after completing ' + completed.title, user, db);
+    }
+    return { id: next.id, title: next.title, started };
+  }
+  async function checkAllocation(project, changedStage, stages, db) {
+    const proposed = changedStage
+      ? [...stages.filter((stage) => stage.id !== changedStage.id), changedStage]
+      : stages;
+    if (!proposed.some((stage) => stage.project_id === project.id && stage.project_share != null))
+      return;
+    const codes = (await rows('cost_codes', db)) || [];
+    try {
+      validateTimelineAllocation(project, codes, proposed);
+    } catch (error) {
+      fail(error.message);
+    }
+  }
   await persist();
   return {
+    saveLocalProject: (row) =>
+      transaction(() => {
+        const current = memory.projects.find((project) => project.id === row.id);
+        if (current) current.opening_progress = row.opening_progress;
+        else memory.projects.push(row);
+      }),
+    updateOpeningProgress(project, opening, user) {
+      return transaction(async (db) => {
+        const updated = { ...project, opening_progress: opening };
+        await checkAllocation(updated, null, await rows('project_milestones', db), db);
+        if (db) {
+          await db.query('UPDATE projects SET opening_progress=$1 WHERE id=$2', [
+            opening,
+            project.id,
+          ]);
+          await db.query(
+            'INSERT INTO audit_log(user_id,action,entity,entity_id) VALUES($1,$2,$3,$4)',
+            [user.id, 'update:opening_progress', 'projects', project.id],
+          );
+        } else memory.projects.find((row) => row.id === project.id).opening_progress = opening;
+      });
+    },
     async file(id, user, allowed) {
       if (!chatAccess(user)) fail('Stage discussion access denied', 403);
       const stages = await rows('project_milestones');
@@ -356,10 +479,17 @@ export async function createTimeline({ pool, memory, approvalWorkflows }) {
               )
             : (await rows('expenses')).filter((r) => allowed(r.project_id)).map(publicExpense)
           : [];
-      if (method === 'GET' && !expense)
+      if (method === 'GET' && !expense) {
+        const catalogue = new Map(
+          (await workStageCatalogue(pool, memory)).map((stage) => [stage.id, stage]),
+        );
         return (await rows('project_milestones'))
           .filter((r) => allowed(r.project_id))
-          .map((r) => safe(r, user));
+          .map((r) => ({
+            ...safe(r, user),
+            is_work_package: catalogue.get(r.id)?.is_work_package || false,
+          }));
+      }
       if (!['POST', 'PATCH'].includes(method)) fail('Method not allowed', 405);
       return transaction(async (db) => {
         if (expense) {
@@ -479,7 +609,7 @@ export async function createTimeline({ pool, memory, approvalWorkflows }) {
             fail('Head Office must review this payment request.', 403);
           if (!can(user, 'approve:expenses')) fail('Approval access denied', 403);
           if (row.status !== 'Pending') fail('Record already reviewed', 409);
-          if (row.submitted_by === user.id)
+          if (!canReviewSubmission(user, row.submitted_by))
             fail('A different authorized user must review this record', 403);
           if (!['Approved', 'Rejected'].includes(body.status)) fail('Invalid status');
           const workflowResult = approvalWorkflows
@@ -531,11 +661,88 @@ export async function createTimeline({ pool, memory, approvalWorkflows }) {
           (p) => p.id === (existing?.project_id || body.project_id),
         );
         if (!project || !allowed(project.id)) fail('Project access denied', 403);
+        if (
+          method === 'PATCH' &&
+          body.action === 'link_package' &&
+          existing?.cost_code_id &&
+          existing.cost_code_id === body.cost_code_id
+        )
+          return safe(existing, user);
         if (existing && (body.version == null || Number(body.version) !== Number(existing.version)))
           fail('Milestone changed. Refresh before saving.', 409);
+        if (body.action === 'project_share') {
+          if (method !== 'PATCH' || !existing) fail('Stage not found', 404);
+          const share = projectShare(body.project_share);
+          const row = {
+            ...existing,
+            project_share: share,
+            version: Number(existing.version) + 1,
+            history: [
+              ...(existing.history || []),
+              {
+                action: 'Project share updated',
+                actor_name: user.name,
+                actor_role: user.role,
+                at: new Date().toISOString(),
+                previous_project_share: existing.project_share ?? null,
+                project_share: share,
+                progress: existing.progress,
+                note: share == null ? 'Project share cleared' : share + '% of the project',
+              },
+            ],
+          };
+          await checkAllocation(project, row, await rows('project_milestones', db), db);
+          await save('project_milestones', row, true, db);
+          if (db)
+            await db.query(
+              "INSERT INTO audit_log(user_id,action,entity,entity_id) VALUES($1,'update_project_share','project_milestones',$2)",
+              [user.id, row.id],
+            );
+          return safe(row, user);
+        }
+        if (body.action === 'link_package') {
+          if (method !== 'PATCH' || !existing) fail('Stage not found', 404);
+          const pkg = ((await rows('cost_codes', db)) || []).find(
+            (item) =>
+              item.id === body.cost_code_id &&
+              item.project_id === project.id &&
+              item.active !== false,
+          );
+          if (!pkg) fail('Choose an active work package from this project');
+          if (existing.cost_code_id) fail('This stage already has a work package', 409);
+          if ((await rows('project_milestones', db)).some((stage) => stage.cost_code_id === pkg.id))
+            fail('This work package already has a timeline stage', 409);
+          const row = {
+            ...existing,
+            cost_code_id: pkg.id,
+            version: Number(existing.version) + 1,
+            history: [
+              ...(existing.history || []),
+              {
+                action: 'Work package linked',
+                actor_name: user.name,
+                actor_role: user.role,
+                at: new Date().toISOString(),
+                title: existing.title,
+                progress: existing.progress,
+                cost_code_id: pkg.id,
+                note: pkg.code + ' · ' + pkg.name,
+              },
+            ],
+          };
+          await checkAllocation(project, row, await rows('project_milestones', db), db);
+          await save('project_milestones', row, true, db);
+          if (db)
+            await db.query(
+              "INSERT INTO audit_log(user_id,action,entity,entity_id) VALUES($1,'link_work_package','project_milestones',$2)",
+              [user.id, row.id],
+            );
+          return safe(row, user);
+        }
         if (body.action === 'progress') {
           if (!existing) fail('Stage not found', 404);
-          const progress = num(body.progress, 0, 100),
+          const previousProgress = Number(existing.progress),
+            progress = num(body.progress, 0, 100),
             asOf = new Intl.DateTimeFormat('en-CA', {
               timeZone: project.review_settings?.time_zone || 'Asia/Kathmandu',
             }).format(new Date());
@@ -546,7 +753,8 @@ export async function createTimeline({ pool, memory, approvalWorkflows }) {
             actual_finish: progress === 100 ? existing.actual_finish || asOf : null,
             version: Number(existing.version) + 1,
           };
-          validateSchedule(row, await rows('project_milestones', db));
+          const stages = await rows('project_milestones', db);
+          validateSchedule(row, stages);
           row.history = [
             ...(existing.history || []),
             {
@@ -558,7 +766,7 @@ export async function createTimeline({ pool, memory, approvalWorkflows }) {
               start_date: row.start_date,
               end_date: row.end_date,
               progress,
-              previous_progress: Number(existing.progress),
+              previous_progress: previousProgress,
               actual_start: row.actual_start,
               actual_finish: row.actual_finish,
               note: String(body.note || '')
@@ -572,7 +780,8 @@ export async function createTimeline({ pool, memory, approvalWorkflows }) {
               'INSERT INTO audit_log(user_id,action,entity,entity_id) VALUES($1,$2,$3,$4)',
               [user.id, 'update_stage_completion', 'project_milestones', row.id],
             );
-          return safe(row, user);
+          const next = await nextWorkPackage(previousProgress, row, stages, asOf, user, db);
+          return { ...safe(row, user), ...(next ? { next_work_package: next } : {}) };
         }
         if (body.action === 'start') {
           if (!existing) fail('Stage not found', 404);
@@ -602,30 +811,18 @@ export async function createTimeline({ pool, memory, approvalWorkflows }) {
             );
           const row = { ...existing, actual_start, version: Number(existing.version) + 1 };
           validateSchedule(row, others);
-          row.history = [
-            ...(existing.history || []),
-            {
-              action: 'Started',
-              actor_name: user.name,
-              actor_role: user.role,
-              at: new Date().toISOString(),
+          return safe(
+            await recordStart(
+              existing,
               actual_start,
-              progress: existing.progress,
-              title: existing.title,
-              start_date: existing.start_date,
-              end_date: existing.end_date,
-              note: String(body.note || '')
+              String(body.note || '')
                 .trim()
                 .slice(0, 1000),
-            },
-          ];
-          await save('project_milestones', row, true, db);
-          if (db)
-            await db.query(
-              'INSERT INTO audit_log(user_id,action,entity,entity_id) VALUES($1,$2,$3,$4)',
-              [user.id, 'start_stage', 'project_milestones', row.id],
-            );
-          return safe(row, user);
+              user,
+              db,
+            ),
+            user,
+          );
         }
         if (body.action === 'reschedule') {
           if (!existing) fail('Stage not found', 404);
@@ -777,6 +974,9 @@ export async function createTimeline({ pool, memory, approvalWorkflows }) {
           start_date,
           end_date,
           progress: num(body.progress, 0, 100),
+          project_share: Object.hasOwn(body, 'project_share')
+            ? projectShare(body.project_share)
+            : (existing?.project_share ?? null),
           weight: num(body.weight, 0.01, 10000),
           planned_cost: can(user, 'view:expenses')
             ? num(body.planned_cost ?? existing?.planned_cost ?? 0)
@@ -829,7 +1029,8 @@ export async function createTimeline({ pool, memory, approvalWorkflows }) {
         }
         if (row.actual_start > dayNow || row.actual_finish > dayNow)
           fail('Actual dates cannot be in the future');
-        validateSchedule(row, await rows('project_milestones', db));
+        validateSchedule(row, stages);
+        await checkAllocation(project, row, stages, db);
         row.history = [
           ...(existing?.history || []),
           {
@@ -848,6 +1049,7 @@ export async function createTimeline({ pool, memory, approvalWorkflows }) {
                 'start_date',
                 'end_date',
                 'progress',
+                'project_share',
                 'weight',
                 'planned_cost',
                 'notes',
@@ -863,13 +1065,15 @@ export async function createTimeline({ pool, memory, approvalWorkflows }) {
             ),
           },
         ];
+        const previousProgress = existing ? Number(existing.progress) : null;
         await save('project_milestones', row, !!existing, db);
         if (db)
           await db.query(
             'INSERT INTO audit_log(user_id,action,entity,entity_id) VALUES($1,$2,$3,$4)',
             [user.id, existing ? 'update' : 'create', 'project_milestones', row.id],
           );
-        return safe(row, user);
+        const next = await nextWorkPackage(previousProgress, row, stages, dayNow, user, db);
+        return { ...safe(row, user), ...(next ? { next_work_package: next } : {}) };
       });
     },
   };

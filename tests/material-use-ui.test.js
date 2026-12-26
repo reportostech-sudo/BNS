@@ -5,7 +5,7 @@ test('site use UI separates quantities, legacy openings and safe role controls',
   const root = {
     isConnected: true,
     innerHTML: '',
-    querySelector: () => ({}),
+    querySelector: () => ({ addEventListener() {} }),
     querySelectorAll: () => [],
   };
   await loadMaterialUse({

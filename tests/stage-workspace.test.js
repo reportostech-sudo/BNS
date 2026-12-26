@@ -5,7 +5,7 @@ import { loadStageWorkspace, stageWorkspaceTabs } from '../public/stage-workspac
 test('stage tabs respect independent financial and stock permissions', () => {
   assert.deepEqual(
     stageWorkspaceTabs(() => false),
-    ['Overview', 'Work'],
+    ['Overview', 'Work', 'Work packages'],
   );
   assert(!stageWorkspaceTabs((p) => p === 'view:labour').includes('Expenses'));
   assert(stageWorkspaceTabs((p) => p === 'create:procurement').includes('Materials'));
@@ -26,10 +26,12 @@ function fixture(tab, permissions) {
         s === '#stage-workspace-content' ? content : { onclick: null, addEventListener() {} },
       querySelectorAll: () => [],
     };
+  const stage = { id: 's', project_id: 'p', title: 'Clearance', progress: 20, history: [] };
   return {
     root,
+    stages: [stage],
     read: () => html,
-    stage: { id: 's', project_id: 'p', title: 'Clearance', progress: 20, history: [] },
+    stage,
     project: { id: 'p', name: 'Project' },
     tab,
     can: (p) => permissions.includes(p),

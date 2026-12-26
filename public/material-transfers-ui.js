@@ -19,15 +19,41 @@ const submissionId = () => {
   return [h.slice(0, 8), h.slice(8, 12), h.slice(12, 16), h.slice(16, 20), h.slice(20)].join('-');
 };
 export async function loadMaterialTransfers(context) {
-  const { root, projects, api, modal, close, refresh, toast, enhanceDataTables, csrf, company } =
-    context;
+  const {
+    root,
+    projects,
+    projectId,
+    api,
+    modal,
+    close,
+    refresh,
+    toast,
+    enhanceDataTables,
+    csrf,
+    company,
+  } = context;
   if (!root) return;
   try {
     const data = await api('material-transfers');
     if (!root.isConnected) return;
+    if (projectId) {
+      data.transfers = data.transfers.filter(
+        (transfer) =>
+          transfer.source_project_id === projectId || transfer.destination_project_id === projectId,
+      );
+      const visible = new Set(data.transfers.map((transfer) => transfer.id));
+      for (const key of ['events', 'corrections', 'losses'])
+        data[key] = data[key].filter((row) => visible.has(row.transfer_id));
+    }
+
     const name = (id) => data.projects.find((p) => p.id === id)?.name || 'Project',
       options = (items) =>
-        items.map((i) => `<option value="${e(i.id)}">${e(i.label ?? i.name)}</option>`).join(''),
+        items
+          .map(
+            (i) =>
+              `<option value="${e(i.id)}" ${i.id === projectId ? 'selected' : ''}>${e(i.label ?? i.name)}</option>`,
+          )
+          .join(''),
       table = (headers, rows) =>
         `<div class="table-wrap"><table><thead><tr>${headers.map((h) => `<th>${e(h)}</th>`).join('')}</tr></thead><tbody>${rows.join('') || `<tr><td colspan="${headers.length}">No transfers.</td></tr>`}</tbody></table></div>`;
     root.innerHTML = `<section class="card"><div class="card-head"><div><h2>Project stock transfers</h2></div><button class="btn" id="dispatch-material">Dispatch stock</button></div><div style="padding:0 20px 20px"><p class="accounts-note">Dispatch deducts source stock. Only confirmed receipts add destination stock.</p>${table(
@@ -187,7 +213,7 @@ export async function loadMaterialTransfers(context) {
             t = data.transfers.find((t) => t.id === v.transfer_id);
           form(
             'Request full event correction',
-            `<p class="wide">${e(t.reference)} · ${e(v.action)} · ${q(v.quantity)} ${e(t.unit)}<br>Original record: ${e(v.actor_name)} · ${e(v.note)}</p><p class="accounts-note wide">Explain what was wrong and the physical stock checks performed. This requests reversal of the whole event. Stock stays unchanged until independent approval.</p>`,
+            `<p class="wide">${e(t.reference)} · ${e(v.action)} · ${q(v.quantity)} ${e(t.unit)}<br>Original record: ${e(v.actor_name)} · ${e(v.note)}</p><p class="accounts-note wide">Explain what was wrong and the physical stock checks performed. This requests reversal of the whole event. Stock stays unchanged until approval.</p>`,
             (body) =>
               api('material-transfers', 'POST', {
                 ...body,

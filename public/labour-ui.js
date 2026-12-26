@@ -1,5 +1,7 @@
-import { formatNpr } from './ui-utils.js';
-import { loadPayroll } from './payroll-ui.js?v=payroll1';
+import { workStageOptions } from './work-stage-selection.js';
+import { formatNpr, kathmanduToday } from './ui-utils.js';
+import { siteManagementRoles } from './daily-site-report-format.js';
+import { loadPayroll } from './payroll-ui.js?v=own-review1';
 const e = (v) =>
   String(v ?? '').replace(
     /[&<>"']/g,
@@ -482,8 +484,8 @@ function groups() {
 }
 const field = (name, label, value = '', type = 'text', extra = '') =>
   `<label class="field">${label}<input name="${name}" type="${type}" value="${e(value)}" required ${extra}></label>`;
-const select = (name, label, options, value) =>
-  `<label class="field">${label}<select name="${name}" required>${options.map(([v, l]) => `<option value="${e(v)}" ${v === value ? 'selected' : ''}>${e(l)}</option>`).join('')}</select></label>`;
+const select = (name, label, options, value, required = true) =>
+  `<label class="field">${label}<select name="${name}" ${required ? 'required' : ''}>${options.map(([v, l]) => `<option value="${e(v)}" ${v === value ? 'selected' : ''}>${e(l)}</option>`).join('')}</select></label>`;
 function form(title, body, submit, saveLabel = 'Save record') {
   ctx.modal(
     `<form id="labour-form"><div class="modal-header"><h2>${title}</h2><button data-close type="button" aria-label="Close">×</button></div><div class="form-grid">${body}</div><p class="form-error" id="labour-error" role="alert"></p><div class="modal-footer"><button class="btn secondary" type="button" id="labour-cancel">Cancel</button><button class="btn" type="submit">${saveLabel}</button></div></form>`,
@@ -522,6 +524,36 @@ function workerEditor(id) {
       `<label class="field">Worker code<input value="${e(w?.code || 'Generated automatically on save')}" readonly aria-readonly="true"><small>${w ? 'Worker code stays unchanged.' : 'The system assigns a unique worker code when you save.'}</small></label>` +
       field('name', 'Full name', w?.name || '', 'text', 'maxlength="100"') +
       field('trade', 'Trade / job', w?.trade || '', 'text', 'maxlength="80"') +
+      select(
+        'report_designation',
+        'Daily report site designation',
+        [['', 'Use trade / job'], ...siteManagementRoles.map((role) => [role, role])],
+        w?.report_designation || '',
+        false,
+      ) +
+      select(
+        'report_skill',
+        'Daily report skill',
+        [
+          ['', 'Unspecified'],
+          ['Skilled', 'Skilled'],
+          ['Unskilled', 'Unskilled'],
+        ],
+        w?.report_skill || '',
+        false,
+      ) +
+      select(
+        'report_gender',
+        'Daily report gender',
+        [
+          ['', 'Unspecified'],
+          ['Male', 'Male'],
+          ['Female', 'Female'],
+          ['Other', 'Other'],
+        ],
+        w?.report_gender || '',
+        false,
+      ) +
       `<label class="field">Mobile / contact number<input name="phone" value="${e(w?.phone)}" maxlength="40" type="tel" autocomplete="tel" placeholder="e.g. +977 98XXXXXXXX"></label>` +
       (ctx.records.can_view_pay
         ? (w
@@ -594,25 +626,23 @@ function filterAttendanceStages(form, site) {
   if (!input) return;
   const previous = input.value,
     workDate = form.elements.work_date.value,
-    stages = (ctx.records.attendance_stages || []).filter(
-      (m) =>
-        m.project_id === site &&
-        m.actual_start &&
-        m.actual_start <= workDate &&
-        (!m.actual_finish || m.actual_finish >= workDate),
+    { stages, preferred } = workStageOptions(
+      (ctx.records.attendance_stages || []).filter((stage) => stage.project_id === site),
+      workDate,
+      { runningOnly: true, historical: workDate < kathmanduToday() },
     );
   input.innerHTML =
     '<option value="">' +
-    (stages.length > 1
-      ? 'Select work stage'
-      : stages.length
-        ? 'Automatic · ' + e(stages[0].title)
-        : 'No running stage · untagged') +
+    (stages.length ? 'Select work stage' : 'No running stage') +
     '</option>' +
     stages.map((m) => '<option value="' + e(m.id) + '">' + e(m.title) + '</option>').join('');
-  if (stages.some((m) => m.id === previous)) input.value = previous;
+  input.value = stages.some((stage) => stage.id === previous)
+    ? previous
+    : preferred.length === 1
+      ? preferred[0].id
+      : '';
   input.required =
-    stages.length > 1 &&
+    stages.length > 0 &&
     (!form.elements.attendance_status ||
       ['Present', 'Half day'].includes(form.elements.attendance_status.value));
 }

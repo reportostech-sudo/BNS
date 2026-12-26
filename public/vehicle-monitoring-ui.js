@@ -269,6 +269,10 @@ export async function mountVehicleMonitoring({
             openWorkBilling: openEquipmentSection
               ? () => openEquipmentSection(vehicle.equipment_id, 'billing')
               : null,
+            openInsuranceClaims:
+              openEquipmentSection && data.can_report_insurance && vehicle.ownership === 'In-house'
+                ? () => openEquipmentSection(vehicle.equipment_id, 'insurance')
+                : null,
           });
         return;
       }

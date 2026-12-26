@@ -1,3 +1,4 @@
+import { canReviewSubmission } from './public/review-access.js';
 import { randomUUID } from 'node:crypto';
 import { can } from './access.js';
 const fail = (message, status = 400) => {
@@ -36,9 +37,10 @@ export async function reviewEquipmentExpense({
   if (['verify', 'return'].includes(action)) {
     if (!can(user, 'approve:equipment_logs'))
       fail('Equipment verification permission required', 403);
-    if ([source.requested_by, source.fulfilled_by, source.completed_by].includes(user.id))
+    if (!canReviewSubmission(user, source.requested_by, source.fulfilled_by, source.completed_by))
       fail('Another person must verify this expense', 403);
     if (review.bill_id) fail('This expense is already linked to a bill', 409);
+    if (review.operational_status === 'Verified') fail('This expense is already verified', 409);
     if (!String(body.note || '').trim() && action === 'return') fail('Enter the return reason');
     const changes = {
       operational_status: action === 'verify' ? 'Verified' : 'Returned',

@@ -1,3 +1,5 @@
+import { workStageCatalogue } from './work-stage-catalogue.js';
+import { canReviewSubmission } from './public/review-access.js';
 import { storeRequestAction, canRequestStore, canIssueStore } from './store-issue-requests.js';
 import { nextMaterialRequestNumber } from './material-request-number.js';
 import { nextRfqNumber } from './rfq-number.js';
@@ -82,6 +84,7 @@ export async function createProcurement({ pool, memory, siteResources }) {
     store_issue_requests: 'store_issue_requests',
     parties: 'parties',
     projects: 'projects',
+    project_milestones: 'project_milestones',
     materials: 'materials',
     material_transactions: 'material_transactions',
     procurement_requests: 'procurement_requests',
@@ -98,6 +101,8 @@ export async function createProcurement({ pool, memory, siteResources }) {
     db
       ? (await db.query('SELECT * FROM ' + tables[kind])).rows.map((r) => {
           for (const k of [
+            'start_date',
+            'end_date',
             'request_date',
             'required_date',
             'po_date',
@@ -111,7 +116,7 @@ export async function createProcurement({ pool, memory, siteResources }) {
             if (r[k] instanceof Date) r[k] = r[k].toISOString().slice(0, 10);
           return r;
         })
-      : memory[kind];
+      : memory[kind] || [];
   async function savedSupplierFields(id, db) {
     const supplier = (await rows('parties', db)).find(
       (party) => party.id === id && party.type === 'Supplier',
@@ -267,8 +272,12 @@ export async function createProcurement({ pool, memory, siteResources }) {
       storeMovements = (await rows('material_transactions', db)).filter(
         (r) => r.store_request_id && allowed(r.project_id),
       );
+    const storeStages = canRequestStore(user)
+      ? (await workStageCatalogue(db, memory)).filter((stage) => allowed(stage.project_id))
+      : [];
     return {
       store_requests: storeRequests,
+      store_stages: storeStages,
       store_issues: storeMovements.map(({ unit_rate, ...r }) => r),
       can_request_store: canRequestStore(user),
       can_issue_store: canIssueStore(user),
@@ -576,7 +585,7 @@ export async function createProcurement({ pool, memory, siteResources }) {
             if (!can(user, 'approve:sourcing') || !can(user, 'view:resource_costs'))
               fail('Supplier award approval access denied', 403);
             if (rfq.status !== 'Pending Award') fail('RFQ is not awaiting award approval', 409);
-            if (user.role !== 'director' && rfq.recommended_by === user.id)
+            if (user.role !== 'director' && !canReviewSubmission(user, rfq.recommended_by))
               fail('A different authorized user must approve the supplier award', 403);
             const note = optional(body.note, 1000);
             if (body.action === 'reject' && !note) fail('Enter an award rejection reason');
@@ -692,7 +701,7 @@ export async function createProcurement({ pool, memory, siteResources }) {
         if (kind === 'requests' && method === 'PATCH') {
           const row = (await rows('procurement_requests', db)).find((r) => r.id === id);
           if (!row || !allowed(row.project_id)) fail('Request not found', 404);
-          if (user.role !== 'director' && row.submitted_by === user.id)
+          if (user.role !== 'director' && !canReviewSubmission(user, row.submitted_by))
             fail('A different authorized user must review this request', 403);
           const action = body.action;
           let changes;
@@ -716,7 +725,7 @@ export async function createProcurement({ pool, memory, siteResources }) {
             if (!can(user, 'approve:procurement')) fail('Head Office approval access denied', 403);
             if (row.status !== 'Head Office Review')
               fail('Project Manager verification is required before Head Office approval', 409);
-            if (user.role !== 'director' && row.verified_by === user.id)
+            if (user.role !== 'director' && !canReviewSubmission(user, row.verified_by))
               fail('Head Office approval must be completed by a different user', 403);
             const approved = number(body.quantity, 'approved quantity', 0.001),
               note = optional(body.note, 1000);

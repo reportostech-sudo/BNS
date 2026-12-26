@@ -1,5 +1,6 @@
+import { canReviewSubmission } from './review-access.js';
 import { readFieldFiles } from './field-drafts.js?v=machineretry1';
-import { loadLaboratoryTests } from './laboratory-tests-ui.js';
+import { loadLaboratoryTests } from './laboratory-tests-ui.js?v=own-review1';
 let qualitySection = 'inspections';
 export function selectQualitySection(section) {
   qualitySection = section === 'laboratory' ? 'laboratory' : 'inspections';
@@ -89,8 +90,7 @@ export async function loadQuality(ctx) {
     const detail = (r) => {
       const review =
           data.can_review &&
-          r.requested_by !== user.id &&
-          r.updated_by !== user.id &&
+          canReviewSubmission(user, r.requested_by, r.updated_by) &&
           ['Requested', 'Ready for reinspection'].includes(r.status),
         correct = data.can_submit && r.status === 'Rework required';
       modal(

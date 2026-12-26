@@ -32,18 +32,24 @@
     "pg": "^8.13.1"
   },
   "overrides": {
+    "exceljs": {
+      "unzipper": "0.12.5"
+    },
     "uuid": "11.1.1",
     "minimatch": "^11.0.8"
   },
   "engines": {
     "node": ">=24 <25"
   },
+  "allowScripts": {
+    "node@24.24.0": true
+  },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@playwright/test": "^1.64.1",
     "eslint": "^10.14.0",
     "globals": "^17.14.0",
-    "node": "^24.22.2",
+    "node": "^24.24.0",
     "prettier": "^3.9.10"
   }
 }

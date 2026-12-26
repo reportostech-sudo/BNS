@@ -1,5 +1,5 @@
 import { can, projectForUser } from './access.js';
-import { calculatePackageProgress } from './package-progress.js';
+import { calculateProjectProgress } from './package-progress.js';
 
 export const overviewTables = [
   'projects',
@@ -82,8 +82,8 @@ export async function overviewData({
       ['cost_codes', 'project_milestones'].map((table) => records.list(table, { scope })),
     );
     result.projects = result.projects.map((project) => {
-      const progress = calculatePackageProgress(
-        project.id,
+      const progress = calculateProjectProgress(
+        project,
         codes,
         stages,
         new Intl.DateTimeFormat('en-CA', {
@@ -91,17 +91,7 @@ export async function overviewData({
         }).format(new Date()),
         project.review_settings?.holidays,
       );
-      return progress
-        ? {
-            ...project,
-            recorded_progress: project.progress,
-            recorded_planned: project.planned,
-            progress: progress.progress,
-            planned: progress.planned,
-            progress_source: 'work_packages',
-            work_package_progress: progress,
-          }
-        : project;
+      return { ...project, ...progress };
     });
   }
   return result;

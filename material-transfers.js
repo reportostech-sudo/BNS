@@ -1,3 +1,4 @@
+import { canReviewSubmission } from './public/review-access.js';
 import { randomUUID } from 'node:crypto';
 import { can } from './access.js';
 import { materialUnits, storeUnits } from './material-use.js';
@@ -129,7 +130,7 @@ export function createMaterialTransfers({ pool }) {
             ...c,
             can_review:
               c.status === 'Pending' &&
-              c.created_by !== user.id &&
+              canReviewSubmission(user, c.created_by) &&
               allowed(c.project_id) &&
               can(user, 'approve:transfer_corrections'),
             can_cancel: c.status === 'Pending' && c.created_by === user.id,
@@ -138,7 +139,7 @@ export function createMaterialTransfers({ pool }) {
             ...l,
             can_review:
               l.status === 'Pending' &&
-              l.created_by !== user.id &&
+              canReviewSubmission(user, l.created_by) &&
               can(user, 'approve:transfer_losses') &&
               allowed(transfers.find((t) => t.id === l.transfer_id).source_project_id),
             can_cancel: l.status === 'Pending' && l.created_by === user.id,
@@ -345,7 +346,7 @@ export function createMaterialTransfers({ pool }) {
               } else {
                 if (!allowed(correction.project_id) || !can(user, 'approve:transfer_corrections'))
                   fail('Affected-project correction approval permission required', 403);
-                if (correction.created_by === user.id)
+                if (!canReviewSubmission(user, correction.created_by))
                   fail('Another authorised user must review this correction', 403);
                 status = body.action === 'approve_correction' ? 'Approved' : 'Rejected';
                 action = 'Correction rejected';
@@ -516,7 +517,7 @@ export function createMaterialTransfers({ pool }) {
             } else {
               if (!allowed(t.source_project_id) || !can(user, 'approve:transfer_losses'))
                 fail('Source-project loss approval permission required', 403);
-              if (loss.created_by === user.id)
+              if (!canReviewSubmission(user, loss.created_by))
                 fail('Another authorised user must review this loss request', 403);
               status = body.action === 'approve_loss' ? 'Approved' : 'Rejected';
               action = status === 'Approved' ? 'Loss approved' : 'Loss rejected';

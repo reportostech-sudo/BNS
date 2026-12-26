@@ -79,6 +79,17 @@
     margin-top: 8px;
   }
 }
+.equipment-claims-table {
+  min-width: 0;
+}
+.insurance-claim-note {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#insurance-claim-form .field[hidden],
+#maintenance-form .field[hidden] {
+  display: none;
+}
 .resource-stats article {
   background: #fff;
   border: 1px solid #e3e8df;
@@ -1015,5 +1026,87 @@ img[alt='Fuel invoice'] {
   }
   .stock-count-summary span {
     padding: 12px;
+  }
+}
+
+.material-tabs {
+  flex-wrap: wrap;
+}
+.material-tab-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.material-tab-group + .material-tab-group {
+  border-inline-start: 1px solid #c6d4c9;
+  padding-inline-start: 6px;
+}
+.material-tab-group button[aria-pressed="false"]:hover {
+  background: #dce8dd;
+  color: #214e3e;
+}
+.material-stats > button {
+  display: grid;
+  gap: 4px;
+  text-align: start;
+  padding: 14px 16px;
+  border: 1px solid #dce6dd;
+  border-radius: 10px;
+  background: #fff;
+  color: #214e3e;
+  font: inherit;
+}
+.material-stats > button small {
+  color: #53695d;
+}
+.project-material-updates {
+  padding: 16px 18px;
+  min-width: 0;
+}
+.project-material-updates h3 {
+  margin: 0;
+}
+.project-material-updates ul {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+}
+.project-material-updates li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid #e5ebe6;
+  overflow-wrap: anywhere;
+}
+.project-material-updates li:last-child {
+  border-bottom: 0;
+}
+.project-material-updates button {
+  justify-self: start;
+  text-align: start;
+}
+.project-material-updates span,
+.project-material-updates time {
+  color: #53695d;
+  font-size: 0.85rem;
+}
+.project-material-bills {
+  margin-top: 16px;
+}
+.project-material-bills summary,
+.material-work-history summary {
+  padding: 12px 16px;
+  cursor: pointer;
+  font-weight: 650;
+}
+@media (max-width: 750px) {
+  .project-material-updates li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .project-material-updates li button {
+    grid-column: 1 / -1;
+    min-height: 40px;
   }
 }

@@ -1,3 +1,4 @@
+import { canReviewSubmission } from './review-access.js';
 import { readFieldFiles } from './field-drafts.js?v=machineretry1';
 
 const e = (value) =>
@@ -46,7 +47,7 @@ export async function loadLaboratoryTests(ctx, inspections) {
     const canReview =
       data.can_review &&
       record.status === 'Pending verification' &&
-      record.submitted_by !== user.id;
+      canReviewSubmission(user, record.submitted_by);
     modal(
       `<div class="modal-header"><div><h2>${e(record.sample_reference)}</h2><p class="sub">${e(record.test_name)} · ${e(record.status)}</p></div><button type="button" data-close>×</button></div><div class="detail-body"><dl class="lab-facts"><div><dt>Standard</dt><dd>${e(record.standard)}</dd></div><div><dt>Laboratory</dt><dd>${e(record.laboratory)}</dd></div><div><dt>Sample location</dt><dd>${e(record.sample_location)}</dd></div><div><dt>Sampled</dt><dd>${e(record.sampled_date)} by ${e(record.sampled_by)}</dd></div><div><dt>Due</dt><dd>${e(record.due_date)}</dd></div><div><dt>Outcome</dt><dd class="lab-outcome ${String(record.outcome || '').toLowerCase()}">${e(record.outcome || 'Not submitted')}</dd></div></dl>${record.parameters.length ? `<div class="table-wrap"><table><thead><tr><th>Parameter</th><th>Limits</th><th>Result</th><th>Assessment</th></tr></thead><tbody>${record.parameters.map((parameter) => `<tr><td>${e(parameter.name)}</td><td>${e(parameter.minimum ?? '—')} – ${e(parameter.maximum ?? '—')} ${e(parameter.unit)}</td><td>${e(parameter.result)} ${e(parameter.unit)}</td><td>${parameter.pass ? 'Pass' : 'Fail'}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">Results have not been submitted.</p>'}<div class="task-files">${record.attachments.map((attachment) => `<a href="/api/laboratory-test-files/${encodeURIComponent(attachment.id)}" target="_blank" rel="noopener"><span>${e(attachment.name)} ↗</span></a>`).join('')}</div><h3>Controlled history</h3>${record.events.map((event) => `<article class="report-event"><b>${e(event.action)} · ${e(event.actor_name)}</b><p>${e(event.note)}</p><small>${new Date(event.created_at).toLocaleString('en-GB')}</small></article>`).join('')}</div><div class="modal-footer">${canSubmit ? '<button class="btn" id="lab-submit">Submit results</button>' : ''}${canReview ? '<button class="btn secondary" id="lab-review">Verify results</button>' : ''}<button type="button" class="btn secondary" data-close>Close</button></div>`,
     );
@@ -92,7 +93,7 @@ export async function loadLaboratoryTests(ctx, inspections) {
   };
   root.insertAdjacentHTML(
     'beforeend',
-    `<div class="timeline-heading"><div><h2>Laboratory tests</h2><p class="accounts-note">Track samples from inspection through signed results and independent verification.</p></div>${data.can_submit ? '<button class="btn" id="lab-new">+ Request laboratory test</button>' : ''}</div><div class="lab-cards">${data.records.map((record) => `<button class="lab-card" data-lab-id="${e(record.id)}"><span><b>${e(record.sample_reference)}</b><small>${e(projects.find((project) => project.id === record.project_id)?.name || '')}</small></span><span>${e(record.test_name)}<small>${e(record.laboratory)} · Due ${e(record.due_date)}</small></span><span class="lab-status">${e(record.status)}${record.outcome ? ' · ' + e(record.outcome) : ''}</span></button>`).join('') || '<p class="empty">No laboratory tests have been requested.</p>'}</div>`,
+    `<div class="timeline-heading"><div><h2>Laboratory tests</h2><p class="accounts-note">Track samples from inspection through signed results and verification.</p></div>${data.can_submit ? '<button class="btn" id="lab-new">+ Request laboratory test</button>' : ''}</div><div class="lab-cards">${data.records.map((record) => `<button class="lab-card" data-lab-id="${e(record.id)}"><span><b>${e(record.sample_reference)}</b><small>${e(projects.find((project) => project.id === record.project_id)?.name || '')}</small></span><span>${e(record.test_name)}<small>${e(record.laboratory)} · Due ${e(record.due_date)}</small></span><span class="lab-status">${e(record.status)}${record.outcome ? ' · ' + e(record.outcome) : ''}</span></button>`).join('') || '<p class="empty">No laboratory tests have been requested.</p>'}</div>`,
   );
   root
     .querySelectorAll('[data-lab-id]')

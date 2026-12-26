@@ -128,7 +128,7 @@ export async function loadPayroll(context) {
           async (f, body) => {
             const result = await api(path, 'POST', { ...body, action: 'prepare' });
             selectedBatch = result.id;
-            toast('Payroll prepared for independent review');
+            toast('Payroll prepared for review');
           },
         );
       };

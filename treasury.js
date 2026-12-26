@@ -1,3 +1,4 @@
+import { canReviewSubmission } from './public/review-access.js';
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import ExcelJS from 'exceljs';
@@ -693,7 +694,11 @@ export function createTreasury({
               return { ok: true };
             }
             if (method === 'PATCH' && body.action === 'approve') {
-              if (prior.reopened_at || prior.reviewed_at || prior.created_by === user.id)
+              if (
+                prior.reopened_at ||
+                prior.reviewed_at ||
+                !canReviewSubmission(user, prior.created_by)
+              )
                 fail('An independent reviewer must approve a submitted reconciliation', 409);
               const values = await reconciliationValues(
                 bank,

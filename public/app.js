@@ -1,13 +1,15 @@
+import { workStageComplete, workStageOptions, workStageRunning } from './work-stage-selection.js';
+import { canReviewSubmission } from './review-access.js';
 import { formatAmount, formatNpr, formatQuantity } from './ui-utils.js';
-import { mountPortfolio } from './portfolio-review.js?v=project-views1';
+import { mountPortfolio } from './portfolio-review.js?v=portfolio-cards1';
 import { pageRoute, readNavigationRoute } from './navigation-state.js?v=procurement-nav1';
 import { openWorkspaceSearch } from './workspace-search-ui.js?v=site-advance-search1';
-import { openApprovalReminders } from './approval-reminders-ui.js';
+import { openApprovalReminders } from './approval-reminders-ui.js?v=own-review1';
 import { loadApprovalWorkflows } from './approval-workflows-ui.js';
 import { loadEmailSettings } from './email-settings-ui.js';
 import { loadCashForecast } from './cash-forecast-ui.js';
-import { loadSiteReportBuilder } from './site-report-builder-ui.js';
-import { loadCorrespondence } from './correspondence-ui.js?v=controlledrevisions1';
+import { loadSiteReportBuilder } from './site-report-builder-ui.js?v=running-packages1';
+import { loadCorrespondence } from './correspondence-ui.js?v=own-review1';
 import { createOfflineField } from './offline-field.js';
 let pendingSearchDocument = null;
 import { mountPersonalDashboard } from './dashboard-customize.js';
@@ -15,6 +17,7 @@ let dashboardLayout = null;
 let refreshGeneration = 0;
 let projectListOnly = false;
 let projectPortfolioView = 'register';
+let projectPortfolioStatus = '';
 let portfolioSummary = null;
 import { createRegisterPage } from './register-page.js?v=site-advance-search1';
 import {
@@ -28,59 +31,81 @@ import {
 const registerPage = createRegisterPage();
 const pagedTable = () => ({ 'Daily progress': 'daily_reports', Finance: 'expenses' })[page];
 let attentionItems = [];
+let siteReportEntry;
 import { loadScreenData, overviewIncludes } from './screen-data.js';
-import { loadStageWorkspace } from './stage-workspace.js?v=equipmentstage1';
-import { loadProjectDocuments } from './project-documents-ui.js?v=activitylinks1';
+import { loadStageWorkspace } from './stage-workspace.js?v=running-packages1';
+import { loadProjectDocuments } from './project-documents-ui.js?v=running-packages1';
 import {
   attendanceDashboard,
   openDashboardAttendance,
-} from './attendance-dashboard.js?v=attendancecards2';
+} from './attendance-dashboard.js?v=running-packages1';
 import {
   notificationPanel,
   bindNotifications,
   insuranceDeadlineMarkup,
   readNotifications,
 } from './notifications-ui.js?v=insurance-overdue1';
-import { stageFinish, stageDayCount, stageCalendars } from './stage-calendar.js?v=stagecompletion1';
+import {
+  stageFinish,
+  stageDayCount,
+  stageCalendars,
+  stageStartOnOrAfter,
+} from './stage-calendar.js?v=stage-start1';
+import {
+  percent as sharePercent,
+  progressPoints,
+  stagePackageModel,
+  packageRowsByStatus,
+} from './stage-packages.js?v=running-packages1';
 import { buildGanttModel, shiftDate } from './gantt.js?v=1';
 import { loadSystemBackups } from './system-backups-ui.js?v=postgreslive1';
 import { installFieldDrafts } from './field-drafts.js?v=machineretry1';
-import { loadSafety } from './safety-ui.js?v=machineretry1';
-import { loadQuality, selectQualitySection } from './quality-ui.js?v=lab1';
+import { loadSafety } from './safety-ui.js?v=own-review1';
+import { loadQuality, selectQualitySection } from './quality-ui.js?v=own-review1';
 import { loadCostReconciliation } from './cost-reconciliation-ui.js?v=commercialposition1';
-import { openLabourToday } from './labour-today.js?v=1';
-import { expenseReviewPanel, bindExpenseReview } from './expense-review-ui.js?v=2';
+import { openLabourToday } from './labour-today.js?v=work-stage1';
+import {
+  expenseReviewPanel,
+  bindExpenseReview,
+  pendingEquipmentExpenseCount,
+} from './expense-review-ui.js?v=verified-expense1';
 import { addPartyLookup } from './party-picker.js';
+import {
+  projectOpeningSetup,
+  projectOpeningSummary,
+  editProjectOpening,
+} from './project-opening-ui.js';
 import { selectSingleAssignments } from './assignment-defaults.js?v=1';
 import { openTask } from './tasks-ui.js?v=fielddrafts1';
-import { reportMediaInput, readReportFiles, openReport } from './reports-ui.js?v=machineretry1';
+import { openReport } from './reports-ui.js?v=own-review1';
 import {
   labourView,
   bindLabour,
   openWorkerDetail,
   selectLabourSection,
   editWorkerProfile,
-} from './labour-ui.js?v=phone-labour1';
+} from './labour-ui.js?v=running-packages1';
 import {
   siteResourcesView,
   bindSiteResources,
   equipmentRequestsPanel,
   openEquipmentRecord,
   selectMaterialSection,
-} from './site-resources-ui.js?v=site-fuel-refills1';
-import { controlsView, bindControls } from './project-controls-ui.js?v=uiutils1';
+} from './site-resources-ui.js?v=running-packages1';
+import { controlsView, bindControls } from './project-controls-ui.js?v=running-packages1';
 import {
   procurementView,
   bindProcurement,
   materialRequestReviewAction,
   canReviewSupplierAward,
-} from './procurement-ui.js?v=procurement-nav1';
+} from './procurement-ui.js?v=running-packages1';
 import {
   enhanceDataTables,
   prepareMobileTables,
   revealTableRow,
 } from './data-tables.js?v=workspace-readability1';
 let projectDashboardState = readNavigationRoute(location.hash).project;
+const projectMaterialSections = new Map();
 let qualityData = { records: [] };
 let safetyData = { records: [] };
 let workPackageData = { packages: [], links: [], can_allocate: false };
@@ -116,7 +141,7 @@ let procurementData = {
   can_receive: false,
 };
 import { securityView, bindSecurity } from './security-ui.js?v=head-office1';
-import { mountSiteAdvances } from './site-advances-ui.js?v=site-advance-search1';
+import { mountSiteAdvances } from './site-advances-ui.js?v=own-review1';
 import { mountVehicleMonitoring } from './vehicle-monitoring-ui.js?v=live-gps1';
 let securityData = { sessions: [], events: [], policy: { idle_minutes: 30, absolute_hours: 8 } };
 import {
@@ -125,13 +150,13 @@ import {
   openBillRecord,
   openEquipmentWorkBill,
   selectAccountSection,
-} from './commerce-ui.js?v=bill-documents1';
+} from './commerce-ui.js?v=verified-expense1';
 let commerceData = { parties: [], bills: [], payments: [], allocations: [] };
 import {
   staffTeamsView,
   openUserEditor,
   openUserPasswordReset,
-} from './user-access.js?v=office-fleet-access1';
+} from './user-access.js?v=own-review1';
 let teamUsers = [],
   accessCatalog = {},
   staffTeamsTab = 'accounts';
@@ -282,7 +307,6 @@ function toast(message, requestedType) {
 const navPrimary = [
   ['Dashboard', 'grid'],
   ['Projects', 'projects'],
-  ['Daily progress', 'report'],
   ['Tasks', 'tasks'],
   ['Approvals', 'check'],
   ['Site advances', 'finance'],
@@ -344,7 +368,8 @@ function pageAllowed(name) {
       ) ||
       (uiCan('view:commerce') && uiCan('view:expenses')),
     'Daily progress': () => any('create:daily_reports', 'approve:daily_reports'),
-    'Site report builder': () => any('create:daily_reports', 'approve:daily_reports'),
+    'Site report builder': () =>
+      any('create:daily_reports', 'verify:site_reports', 'approve:daily_reports'),
     'RFIs & submittals': () => uiCan('view:correspondence'),
     'Safety & risks': () => uiCan('view:safety'),
     'Quality & inspections': () => uiCan('view:quality'),
@@ -445,25 +470,27 @@ const expenseReviewAvailable = (row) =>
   (row.funding_source !== 'head_office' || companyAccounting());
 
 function pendingApprovalCounts() {
-  const userId = session.user?.id,
-    commercialRows = [
-      ...(uiCan('approve:measurements') ? controlsData.measurements || [] : []),
-      ...(uiCan('approve:measurements') ? controlsData.variations || [] : []),
-      ...(uiCan('approve:measurements') && uiCan('view:project_values')
-        ? controlsData.subcontract_claims || []
-        : []),
-      ...(uiCan('approve:measurements') ? controlsData.subcontract_measurements || [] : []),
-      ...(uiCan('approve:client_certificates') ? controlsData.client_certificates || [] : []),
-    ];
+  const commercialRows = [
+    ...(uiCan('approve:measurements') ? controlsData.measurements || [] : []),
+    ...(uiCan('approve:measurements') ? controlsData.variations || [] : []),
+    ...(uiCan('approve:measurements') && uiCan('view:project_values')
+      ? controlsData.subcontract_claims || []
+      : []),
+    ...(uiCan('approve:measurements') ? controlsData.subcontract_measurements || [] : []),
+    ...(uiCan('approve:client_certificates') ? controlsData.client_certificates || [] : []),
+  ];
   return {
+    site_report_packages: attentionItems.filter((item) => item.kind === 'site-report-approval')
+      .length,
     daily_reports: uiCan('approve:daily_reports')
       ? (data.daily_reports || []).filter(
           (row) =>
-            row.status === 'Pending' && row.submitted_by !== userId && row.updated_by !== userId,
+            row.status === 'Pending' &&
+            canReviewSubmission(session.user, row.submitted_by, row.updated_by),
         ).length
       : 0,
     commercial_reviews: commercialRows.filter(
-      (row) => row.status === 'Pending' && row.submitted_by !== userId,
+      (row) => row.status === 'Pending' && canReviewSubmission(session.user, row.submitted_by),
     ).length,
     supplier_awards: (procurementData.rfqs || []).filter((rfq) =>
       canReviewSupplierAward(rfq, procurementData, session.user),
@@ -472,7 +499,7 @@ function pendingApprovalCounts() {
       ? (data.expenses || []).filter(
           (row) =>
             row.status === 'Pending' &&
-            row.submitted_by !== userId &&
+            canReviewSubmission(session.user, row.submitted_by) &&
             expenseReviewAvailable(row) &&
             (!row.approval_flow || row.approval_flow.can_review),
         ).length
@@ -482,7 +509,8 @@ function pendingApprovalCounts() {
       : 0,
     equipment_logs: uiCan('approve:equipment_logs')
       ? (resourceData.equipment_logs || []).filter(
-          (row) => row.approval_status === 'Pending' && row.created_by !== userId,
+          (row) =>
+            row.approval_status === 'Pending' && canReviewSubmission(session.user, row.created_by),
         ).length
       : 0,
     fuel_requests: uiCan('approve:equipment_logs')
@@ -491,21 +519,13 @@ function pendingApprovalCounts() {
     maintenance_requests: uiCan('approve:equipment_logs')
       ? (resourceData.equipment_maintenance_requests || []).filter((row) => row.can_approve).length
       : 0,
-    expense_verification: uiCan('approve:equipment_logs')
-      ? [
-          ...(resourceData.equipment_fuel_requests || []).filter(
-            (row) => row.status === 'Fulfilled' && !row.stock_movement_id,
-          ),
-          ...(resourceData.equipment_maintenance_requests || []).filter(
-            (row) => row.status === 'Completed',
-          ),
-        ].filter(
-          (row) =>
-            ![row.requested_by, row.fulfilled_by, row.completed_by].includes(userId) &&
-            !(resourceData.equipment_expense_reviews || []).find((review) => review.id === row.id)
-              ?.bill_id,
-        ).length
-      : 0,
+    expense_verification: pendingEquipmentExpenseCount({
+      fuel: resourceData.equipment_fuel_requests,
+      maintenance: resourceData.equipment_maintenance_requests,
+      reviews: resourceData.equipment_expense_reviews,
+      can: uiCan,
+      user: session.user,
+    }),
     material_requests: (procurementData.requests || []).filter((request) =>
       materialRequestReviewAction(request, procurementData, session.user),
     ).length,
@@ -600,7 +620,7 @@ function render() {
                                 },
                               })
                             : recordsView()
-    }<footer class="footer"><span>© ${new Date().getFullYear()} ${esc(branding.company_name)} · Built for the way Nepal builds.</span><span>${session.mode === 'demo' ? 'Demo mode' : 'Connected to PostgreSQL'} &nbsp; · &nbsp; All amounts in NPR</span></footer></div></main></div>`;
+    }<footer class="footer"><span>© ${new Date().getFullYear()} ${esc(branding.company_name)} · Built for the way Nepal builds.</span><span>${session.mode === 'demo' ? 'Demo mode &nbsp; · &nbsp; ' : ''}All amounts in NPR</span></footer></div></main></div>`;
   if (page === 'Dashboard')
     mountPersonalDashboard({
       root: document.querySelector('#personal-dashboard'),
@@ -619,26 +639,33 @@ function render() {
   if (syncMenu) syncMenu.onclick = () => offlineField.open();
   if (page === 'Projects' && !projectDashboardState) {
     const portfolio = document.querySelector('.project-portfolio');
-    const register = portfolio.querySelector('#project-register');
     const review = portfolio.querySelector('#portfolio-review');
     const views = portfolio.querySelectorAll('[data-portfolio-view]');
     views.forEach((button) => {
       button.onclick = () => {
         projectPortfolioView = button.dataset.portfolioView;
         portfolio.dataset.activeView = projectPortfolioView;
-        if (projectPortfolioView === 'register') register.open = true;
         views.forEach((view) => {
           view.setAttribute('aria-pressed', String(view === button));
         });
       };
+    });
+    portfolio.querySelector('#portfolio-status').onchange = (event) => {
+      projectPortfolioStatus = event.target.value;
+      render();
+      document.querySelector('#portfolio-status')?.focus({ preventScroll: true });
+    };
+    portfolio.querySelector('[data-clear-portfolio]')?.addEventListener('click', () => {
+      search = filter = projectPortfolioStatus = '';
+      render();
+      document.querySelector('#search')?.focus({ preventScroll: true });
     });
     mountPortfolio(review, {
       api,
       openProject: openProjectWorkspace,
       openSource: openNotification,
       toast,
-      search,
-      filter,
+      projectIds: new Set(filteredPortfolioProjects().map((project) => project.id)),
       context: {
         projects: data.projects,
         can: uiCan,
@@ -706,7 +733,7 @@ function dashboardForUser() {
 }
 function permissionWorkDashboard() {
   const available = [
-    ['Daily progress', 'Daily site reporting', 'daily_reports'],
+    ['Site report builder', 'Daily site reporting', 'daily_reports'],
     ['Tasks', 'Assigned work and discussions', 'tasks'],
     ['Approvals', 'Items awaiting your review', 'approvals'],
     ['Labour & attendance', 'Labour and attendance records', 'labour'],
@@ -719,7 +746,7 @@ function permissionWorkDashboard() {
     ['Staff & teams', 'Staff records', 'staff'],
   ].filter(([name]) => pageAllowed(name));
   const counts = {
-    'Daily progress': (data.daily_reports || []).length,
+    'Site report builder': (data.daily_reports || []).length,
     Tasks: (data.tasks || []).length,
     Approvals:
       [...(data.daily_reports || []), ...(data.expenses || [])].filter(
@@ -749,7 +776,7 @@ function fieldEquipmentDashboard() {
     machine = (id) => machines.find((x) => x.id === id);
   const extras = [
     uiCan('create:daily_reports') || uiCan('approve:daily_reports')
-      ? ['Daily progress', 'Submit and review permitted site reports']
+      ? ['Site report builder', 'Submit and review permitted site reports']
       : null,
     uiCan('create:tasks') || uiCan('comment:tasks')
       ? ['Tasks', 'Open assigned work and discussions']
@@ -1251,54 +1278,132 @@ function ringStyle() {
     b = a + (data.projects.filter((p) => p.status === 'At risk').length / n) * 100;
   return `conic-gradient(#325c46 0 ${a}%,#dfb361 ${a}% ${b}%,#ce7c67 ${b}% 100%)`;
 }
-function projectsTable(ps) {
+function projectsTable(ps, portfolio = false) {
   const showContractValue = uiCan('view:project_values');
   const rows = ps.map((p) => {
     const symbol =
       p.type === 'Road' ? 'equipment' : p.type === 'Building' ? 'projects' : 'materials';
-    const progressSource =
-      p.progress_source === 'work_packages' ? 'Progress from work packages' : 'Recorded progress';
+    const progressSource = p.opening_progress
+      ? 'Opening progress ' + p.opening_progress.percent + '%'
+      : p.progress_source === 'work_packages'
+        ? 'Progress from work packages'
+        : p.progress_source === 'timeline_stage_shares'
+          ? 'Progress from main stage shares'
+          : 'Recorded progress';
+    const percent = (value) =>
+      value == null || value === '' ? null : Math.min(100, Math.max(0, Number(value)));
+    const actual = percent(p.progress);
+    const planned = percent(p.planned);
+    const progressGap =
+      actual == null || planned == null ? null : Number((actual - planned).toFixed(1));
     return `<tr data-date-from="${date(p.start_date)}" data-date-to="${date(p.end_date)}">
       <td class="project-list-name"><div class="project-name">
         <span class="project-symbol">${icon(symbol)}</span>
         <div><button type="button" class="report-link" data-detail="${p.id}">${esc(p.name)}</button>
-          <small>${esc(p.code)} · ${esc(p.type)} · ${progressSource} · ${date(p.start_date)} to ${date(p.end_date)}</small></div>
+          ${
+            portfolio
+              ? `<small>${esc([p.code, p.type].filter(Boolean).join(' · '))}</small><small class="portfolio-manager">${esc(p.manager || '')}</small>`
+              : `<small>${esc(p.code)} · ${esc(p.type)} · ${progressSource} · ${date(p.start_date)} to ${date(p.end_date)}</small>`
+          }</div>
       </div></td>
       <td data-label="Location">${esc(p.district)}<br><small>${esc(p.province)} Province</small></td>
       <td class="project-list-progress" data-label="Progress">
-        <div class="progress-text"><span>${p.progress}% <small>actual</small></span><span>${p.planned}% <small>planned</small></span></div>
-        <div class="progress"><div style="width:${Number(p.progress)}%"></div></div>
+        ${
+          portfolio
+            ? `<div class="portfolio-progress"><span><strong>${actual == null ? '—' : actual + '%'}</strong> actual</span><span>${planned == null ? '—' : planned + '%'} planned</span></div>
+             <div class="portfolio-progress-track" aria-hidden="true"><span style="width:${actual ?? 0}%"></span>${planned == null ? '' : `<i style="left:${planned}%"></i>`}</div>
+             <small class="portfolio-progress-gap ${progressGap < 0 ? 'is-behind' : ''}">${progressGap == null ? progressSource : progressGap === 0 ? 'On plan' : Math.abs(progressGap) + ' pts ' + (progressGap > 0 ? 'ahead of plan' : 'behind plan')}</small>`
+            : `<div class="progress-text"><span>${p.progress}% <small>actual</small></span><span>${p.planned}% <small>planned</small></span></div><div class="progress"><div style="width:${Number(p.progress)}%"></div></div>`
+        }
       </td>
-      ${showContractValue ? `<td data-label="Contract value">${crore(p.budget)}<br><small>NPR</small></td>` : ''}
+      ${portfolio ? `<td data-label="Target finish"><strong>${esc(date(p.end_date) || '—')}</strong></td>` : ''}
+      ${showContractValue ? `<td data-label="Contract value">${portfolio ? `<strong>${formatNpr(p.budget)}</strong>` : `${crore(p.budget)}<br><small>NPR</small>`}</td>` : ''}
       <td data-label="Status">${badge(p.status)}</td>
-      <td class="project-list-action"><button type="button" class="linkbutton" data-detail="${p.id}" aria-label="Open ${esc(p.name)}">Open workspace →</button></td>
+      <td class="project-list-action"><button type="button" class="linkbutton" data-detail="${p.id}" aria-label="Open ${esc(p.name)}">${portfolio ? 'Open project' : 'Open workspace →'}</button></td>
     </tr>`;
   });
-  const empty = `<tr><td colspan="${showContractValue ? 6 : 5}" class="empty">No projects match your filters.</td></tr>`;
-  return `<div class="table-wrap project-list-wrap"><table class="project-list-table">
-    <thead><tr><th>Project name</th><th>Location</th><th>Progress</th>${showContractValue ? '<th>Contract value</th>' : ''}<th>Status</th><th>Actions</th></tr></thead>
+  const empty = `<tr><td colspan="${5 + Number(showContractValue) + Number(portfolio)}" class="empty">${data.projects.length ? 'No projects match your filters.' : 'No projects are assigned.'}</td></tr>`;
+  return `<div class="table-wrap project-list-wrap"${portfolio ? ' data-table-controls-label="Date filter & export"' : ''}><table class="project-list-table"${portfolio ? ' aria-label="Project register"' : ''}>
+    <thead><tr><th>Project name</th><th>Location</th><th>Progress</th>${portfolio ? '<th>Target finish</th>' : ''}${showContractValue ? '<th>Contract value</th>' : ''}<th>Status</th><th>Actions</th></tr></thead>
     <tbody>${rows.join('') || empty}</tbody>
   </table></div>`;
 }
 function filters() {
   return `<details class="record-filter-menu" ${search || filter || typeof matchMedia !== 'function' || !matchMedia('(max-width: 750px)').matches ? 'open' : ''}><summary>Search & filter ${search || filter ? '<small>Active</small>' : ''}</summary><div class="filter-row"><input id="search" placeholder="Search records…" aria-label="Search records" value="${esc(search)}"><select id="project-filter" aria-label="Filter by project"><option value="">All projects</option>${data.projects.map((p) => `<option value="${p.id}" ${filter === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></div></details>`;
 }
-function projectsView() {
-  const ps = data.projects.filter(
-    (p) =>
-      (!filter || p.id === filter) &&
-      JSON.stringify(p).toLowerCase().includes(search.toLowerCase()),
+function filteredPortfolioProjects() {
+  const query = search.trim().toLowerCase();
+  return data.projects.filter(
+    (project) =>
+      (!filter || project.id === filter) &&
+      (!projectPortfolioStatus || project.status === projectPortfolioStatus) &&
+      (!query ||
+        [
+          project.name,
+          project.code,
+          project.type,
+          project.manager,
+          project.district,
+          project.location,
+          project.province,
+          project.client,
+        ].some((value) =>
+          String(value || '')
+            .toLowerCase()
+            .includes(query),
+        )),
   );
-  return `${heading('Project portfolio', 'Every road, every connection, every structure.', 'projects', 'New project')}
-    <div class="project-portfolio" data-active-view="${projectPortfolioView}">
-      <div class="section-toolbar"><h2>All projects <span>${ps.length} projects</span></h2>${filters()}</div>
+}
+function projectsView() {
+  const projects = data.projects;
+  const shown = filteredPortfolioProjects();
+  const statuses = [...new Set(projects.map((project) => project.status).filter(Boolean))].sort();
+  const count = (status) => projects.filter((project) => project.status === status).length;
+  const metrics = [
+    ['Assigned projects', projects.length, 'total'],
+    ['On track', count('On track'), 'track'],
+    ['At risk or delayed', count('At risk') + count('Delayed'), 'risk'],
+    ['Completed', count('Completed'), 'complete'],
+  ];
+  return `<div class="project-portfolio" data-active-view="${projectPortfolioView}">
+    <header class="portfolio-hero">
+      <div class="portfolio-hero-heading"><h1>Project portfolio</h1>
+      ${uiCan('create:projects') ? `<button type="button" class="btn portfolio-create" data-create="projects">${icon('plus')}New project</button>` : ''}</div>
+      <dl class="portfolio-metrics">${metrics
+        .map(
+          ([label, value, tone]) =>
+            `<div class="portfolio-metric is-${tone}"><dt>${label}</dt><dd>${value}</dd></div>`,
+        )
+        .join('')}</dl>
+    </header>
+    <div class="portfolio-toolbar">
       <div class="project-portfolio-nav" role="group" aria-label="Project views">
         <button type="button" data-portfolio-view="register" aria-controls="project-register" aria-pressed="${projectPortfolioView === 'register'}">Project register</button>
         <button type="button" data-portfolio-view="review" aria-controls="portfolio-review" aria-pressed="${projectPortfolioView === 'review'}">Portfolio review</button>
       </div>
-      <section class="card" id="portfolio-review" aria-live="polite">Loading portfolio review…</section>
-      <details id="project-register" ${mobileViewport?.matches ? 'open' : ''}><summary>Project register</summary><div class="card" id="records">${projectsTable(ps)}</div></details>
-    </div>`;
+      <div class="portfolio-filters">
+        <label class="portfolio-search"><span>Search projects</span><input id="search" type="search" placeholder="Name, code, location…" value="${esc(search)}"></label>
+        <label><span>Project</span><select id="project-filter" aria-label="Filter by project"><option value="">All projects</option>${projects
+          .map(
+            (project) =>
+              `<option value="${esc(project.id)}" ${filter === project.id ? 'selected' : ''}>${esc(project.name)}</option>`,
+          )
+          .join('')}</select></label>
+        <label><span>Status</span><select id="portfolio-status"><option value="">All statuses</option>${statuses
+          .map(
+            (status) =>
+              `<option ${projectPortfolioStatus === status ? 'selected' : ''}>${esc(status)}</option>`,
+          )
+          .join('')}</select></label>
+        ${search || filter || projectPortfolioStatus ? '<button type="button" class="linkbutton" data-clear-portfolio>Clear filters</button>' : ''}
+      </div>
+    </div>
+    <section class="card portfolio-panel" id="project-register" aria-labelledby="project-register-heading">
+      <div class="portfolio-panel-head"><h2 id="project-register-heading">Project register</h2><span>${shown.length} of ${projects.length} projects</span></div>
+      <div id="records">${projectsTable(shown, true)}</div>
+    </section>
+    <section class="card portfolio-panel" id="portfolio-review" aria-live="polite">Loading portfolio review…</section>
+  </div>`;
 }
 function recordsView() {
   return page === 'AI Assistant'
@@ -1319,9 +1424,9 @@ function recordsView() {
 const config = {
   'Daily progress': [
     'daily_reports',
-    'Daily progress',
-    'Daily site records, quantities, weather, and workforce.',
-    'Add daily report',
+    'Daily progress history',
+    'Previously submitted daily progress records.',
+    '',
   ],
   'Staff & teams': [
     'staff',
@@ -1448,7 +1553,7 @@ function operationalApprovalCards(kind, rows) {
             ['Fuel source', record.destination || 'Not specified'],
           ],
           note: record.purpose || 'No purpose entered.',
-          actions: `<button class="btn" data-fuel-review="${record.id}:Approved:${record.requested_quantity}">Approve fuel</button>${record.requested_by === session.user.id ? '' : `<button class="btn secondary danger" data-fuel-review="${record.id}:Rejected:0">Reject</button>`}`,
+          actions: `<button class="btn" data-fuel-review="${record.id}:Approved:${record.requested_quantity}">Approve fuel</button>${!canReviewSubmission(session.user, record.requested_by) ? '' : `<button class="btn secondary danger" data-fuel-review="${record.id}:Rejected:0">Reject</button>`}`,
         },
         equipment_logs: {
           type: 'Equipment daily log',
@@ -1474,6 +1579,7 @@ function operationalApprovalCards(kind, rows) {
 function approvalView() {
   let tabs = [
     uiCan('approve:daily_reports') ? ['daily_reports', 'Daily reports'] : null,
+    uiCan('approve:daily_reports') ? ['site_report_packages', 'Generated site reports'] : null,
     uiCan('approve:measurements') || uiCan('approve:client_certificates')
       ? ['commercial_reviews', 'Commercial reviews']
       : null,
@@ -1496,10 +1602,12 @@ function approvalView() {
   if (!tabs.length)
     return `${heading('Approval inbox', 'Items requiring your decision will appear here.')}<section class="card empty-state"><h2>You’re all caught up</h2><p>There are no pending approvals assigned to you.</p></section>`;
   if (!tabs.some(([key]) => key === tab)) tab = tabs[0]?.[0] || 'daily_reports';
+  if (tab === 'site_report_packages')
+    return `${heading('Approval inbox', 'Review verified daily site reports.')}<div class="tabbar">${tabs.map(([key, label]) => `<button data-tab="${key}" class="${tab === key ? 'active' : ''}">${label} <span>${approvalCount(key)}</span></button>`).join('')}</div><section id="site-report-builder-host"></section>`;
   if (tab === 'commercial_reviews') {
     const actionable = (rows) =>
         (rows || []).filter(
-          (row) => row.status === 'Pending' && row.submitted_by !== session.user.id,
+          (row) => row.status === 'Pending' && canReviewSubmission(session.user, row.submitted_by),
         ),
       initialSection = actionable(controlsData.measurements).length
         ? 'Measurements'
@@ -1577,7 +1685,7 @@ function approvalView() {
         approvalOnly: true,
       })
     );
-  if (tab === 'expense_verification') return expenseVerificationView(tabs);
+  if (tab === 'expense_verification') return expenseVerificationView(tabs, approvalCount);
   if (tab === 'maintenance_requests') return maintenanceApprovalView(tabs);
   const source =
       tab === 'equipment_logs'
@@ -1590,9 +1698,11 @@ function approvalView() {
         (tab === 'equipment_logs' ? r.approval_status : r.status) === 'Pending' &&
         (tab === 'fuel_requests'
           ? r.can_approve
-          : (tab === 'equipment_logs' ? r.created_by : r.requested_by || r.submitted_by) !==
-            session.user.id) &&
-        (tab !== 'daily_reports' || r.updated_by !== session.user.id) &&
+          : canReviewSubmission(
+              session.user,
+              tab === 'equipment_logs' ? r.created_by : r.requested_by || r.submitted_by,
+            )) &&
+        (tab !== 'daily_reports' || canReviewSubmission(session.user, r.updated_by)) &&
         (tab !== 'expenses' ||
           (expenseReviewAvailable(r) && (!r.approval_flow || r.approval_flow.can_review))) &&
         (!filter || r.project_id === filter) &&
@@ -1619,6 +1729,9 @@ function recordsViewBase() {
         .includes(search.toLowerCase()),
   );
   let intro = '';
+  if (page === 'Daily progress' && pageAllowed('Site report builder'))
+    intro =
+      '<div class="actions"><button type="button" class="btn secondary" data-page="Site report builder">Generate daily report</button></div>';
   if (t === 'attendance')
     intro = `<div class="summary-note">Recorded workers: <b>${rows.reduce((s, r) => s + Number(r.workers), 0)}</b> &nbsp; · &nbsp; Estimated wages for filtered entries: <b>${money(rows.reduce((s, r) => s + (Number(r.workers) * Number(r.daily_rate) * Number(r.hours)) / 8, 0))}</b>. Rates use an 8-hour day; these are estimates before payroll deductions.</div>`;
   if (t === 'expenses') intro = expenseFundingSummary(registerPage.fundingTotals('expenses'));
@@ -1626,7 +1739,7 @@ function recordsViewBase() {
     t === 'expenses' && companyAccounting()
       ? [...data.projects, { id: 'head-office', name: 'Head Office' }]
       : data.projects;
-  const staffContent = `${t === 'staff' ? '' : heading(title, sub, approval ? '' : t, label)}${approval ? `<div class="tabbar"><button data-tab="daily_reports" class="${tab === 'daily_reports' ? 'active' : ''}">Daily reports</button><button data-tab="expenses" class="${tab === 'expenses' ? 'active' : ''}">Expenses</button></div>` : ''}${intro}<div class="section-toolbar"><h2>${rows.length} records${pagedTable() ? ' on this page' : ''}</h2>${pagedTable() ? '' : filters()}</div><div class="card" id="records">${pagedTable() ? registerPage.html(pagedTable(), filterProjects) : ''}${recordTable(t, rows, approval)}</div>`;
+  const staffContent = `${t === 'staff' ? '' : heading(title, sub, approval || t === 'daily_reports' ? '' : t, label)}${approval ? `<div class="tabbar"><button data-tab="daily_reports" class="${tab === 'daily_reports' ? 'active' : ''}">Daily reports</button><button data-tab="expenses" class="${tab === 'expenses' ? 'active' : ''}">Expenses</button></div>` : ''}${intro}<div class="section-toolbar"><h2>${rows.length} records${pagedTable() ? ' on this page' : ''}</h2>${pagedTable() ? '' : filters()}</div><div class="card" id="records">${pagedTable() ? registerPage.html(pagedTable(), filterProjects) : ''}${recordTable(t, rows, approval)}</div>`;
   return t === 'staff'
     ? staffTeamsView({
         users: teamUsers,
@@ -1665,10 +1778,9 @@ function recordTable(t, rows, approval) {
           uiCan('approve:' + t) &&
           (t !== 'expenses' ||
             (expenseReviewAvailable(r) &&
-              r.submitted_by !== session.user.id &&
+              canReviewSubmission(session.user, r.submitted_by) &&
               (!r.approval_flow || r.approval_flow.can_review))) &&
-          (t !== 'daily_reports' ||
-            (r.submitted_by !== session.user.id && r.updated_by !== session.user.id))
+          (t !== 'daily_reports' || canReviewSubmission(session.user, r.submitted_by, r.updated_by))
             ? `<button class="linkbutton" data-review="${t}:${r.id}:Approved" data-report-version="${r.version || 1}">Approve</button> <button class="linkbutton" data-review="${t}:${r.id}:Rejected" data-report-version="${r.version || 1}">Reject</button>`
             : r.status === 'Pending'
               ? r.approval_flow
@@ -1751,7 +1863,7 @@ function recordTable(t, rows, approval) {
   }</tbody></table></div>`;
 }
 function settingsViewWithoutAi() {
-  return `${heading('Workspace settings', 'Company identity, recovery tools and access reference. Manage user logins in Staff & teams.')}${brandingForm()}<section id="system-protection-host"></section><div class="summary-note">Database: <b>${session.mode === 'demo' ? 'Demo · in-memory sample data' : 'PostgreSQL'}</b><br>Access is checked by the server on every request. Directors access all projects; other users access explicitly assigned projects.</div><div class="card"><div class="card-head"><h2>Role permissions</h2><button type="button" class="linkbutton" data-page="Staff & teams">Open Staff & teams</button></div><div class="table-wrap"><table><thead><tr><th>Role</th><th>Responsibilities</th><th>Project access</th></tr></thead><tbody>${[
+  return `${heading('Workspace settings', 'Company identity, recovery tools and access reference. Manage user logins in Staff & teams.')}${brandingForm()}<section id="system-protection-host"></section><div class="card"><div class="card-head"><h2>Role permissions</h2><button type="button" class="linkbutton" data-page="Staff & teams">Open Staff & teams</button></div><div class="table-wrap"><table><thead><tr><th>Role</th><th>Responsibilities</th><th>Project access</th></tr></thead><tbody>${[
     ['Director', 'Portfolio, project creation, people, approvals, user access', 'All projects'],
     ['Project manager', 'Site operations, expenses, tasks and approvals', 'Assigned projects'],
     [
@@ -1771,9 +1883,7 @@ function settingsViewWithoutAi() {
     ],
   ]
     .map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`)
-    .join(
-      '',
-    )}</tbody></table></div></div><div class="summary-note" style="margin-top:20px">Production setup instructions, database schema, and deployment requirements are included in README.md. New users need explicit project assignments; financial data is restricted to directors, managers, and accountants.</div>`;
+    .join('')}</tbody></table></div></div>`;
 }
 const projectField = [
   'project_id',
@@ -1811,16 +1921,6 @@ const fields = {
     ['budget', 'Contract value (NPR)', 'number'],
     ['start_date', 'Start date', 'date'],
     ['end_date', 'Completion date', 'date'],
-  ],
-  daily_reports: [
-    projectField,
-    ['report_date', 'Report date', 'date'],
-    ['activity', 'Work completed'],
-    ['quantity', 'Completed quantity (optional)', 'number'],
-    ['unit', 'Unit (optional, required with quantity)'],
-    ['workers', 'Workers on site', 'number'],
-    ['weather', 'Weather', 'select', ['Clear', 'Cloudy', 'Rain', 'Heavy rain'].map((x) => [x, x])],
-    ['notes', 'Site notes / issues', 'textarea'],
   ],
   staff: [
     ['name', 'Full name'],
@@ -1930,9 +2030,10 @@ function close() {
   $('#modal-root').innerHTML = '';
 }
 function create(t) {
+  if (t === 'daily_reports') return openDailySiteReport();
   if (t === 'users') return editTeamUser();
   modal(
-    `<form id="record-form"><div class="modal-header"><h2>${t === 'users' ? 'Add team member' : t === 'projects' ? 'Create project' : 'Add ' + t.replaceAll('_', ' ').replace('daily reports', 'daily report')}</h2><button type="button" data-close aria-label="Close">×</button></div><div class="form-grid">${fields[
+    `<form id="record-form"><div class="modal-header"><h2>${t === 'users' ? 'Add team member' : t === 'projects' ? 'Create project' : 'Add ' + t.replaceAll('_', ' ')}</h2><button type="button" data-close aria-label="Close">×</button></div><div class="form-grid">${fields[
       t
     ]
       .map(([k, label, type = 'text', options]) => {
@@ -1953,20 +2054,13 @@ function create(t) {
       })
       .join(
         '',
-      )}</div><p class="form-error" id="form-error" role="alert"></p><div class="modal-footer"><button class="btn secondary" type="button" id="cancel">Cancel</button><button class="btn" type="submit">Save ${t === 'projects' ? 'project' : 'record'}</button></div></form>`,
+      )}${t === 'projects' ? projectOpeningSetup() : ''}</div><p class="form-error" id="form-error" role="alert"></p><div class="modal-footer"><button class="btn secondary" type="button" id="cancel">Cancel</button><button class="btn" type="submit">Save ${t === 'projects' ? 'project' : 'record'}</button></div></form>`,
   );
   $('#cancel').onclick = close;
   const canAddParty = uiCan('view:commerce') && uiCan('manage:parties');
   if (t === 'projects')
     addPartyLookup($('#record-form').elements.client, { api, canAdd: canAddParty, type: 'Client' });
-  if (t === 'daily_reports') {
-    setupReportTaskHint($('#record-form'));
-    const form = $('#record-form');
-    form.elements.quantity.required = false;
-    form.elements.unit.required = false;
-    form.querySelector('.form-grid').insertAdjacentHTML('beforeend', reportMediaInput());
-  }
-  if (t === 'expenses' || t === 'daily_reports') setupExpenseMilestone($('#record-form'), t);
+  if (t === 'expenses') setupExpenseMilestone($('#record-form'));
   const submitExpense =
     t === 'expenses'
       ? bindExpenseFunding({
@@ -1984,8 +2078,6 @@ function create(t) {
       body = Object.fromEntries(fd);
     if (t === 'users') body.project_ids = fd.getAll('project_ids');
     try {
-      if (t === 'daily_reports') body.attachments = await readReportFiles(e.target);
-      delete body.site_media;
       if (submitExpense) {
         const message = await submitExpense(body);
         close();
@@ -2491,88 +2583,166 @@ function packageRecords(id) {
         })),
     );
 }
-function workPackagesHtml(id) {
-  const packages = workPackageData.packages.filter((p) => p.project_id === id),
-    records = packageRecords(id),
+function workPackagesHtml(id, packageIds) {
+  const packages = workPackageData.packages.filter(
+    (p) => p.project_id === id && packageIds.has(p.id),
+  );
+  if (!packages.length) return '';
+  const records = packageRecords(id),
     unallocated = records.filter((r) => !r.link),
     items = (controlsData.boq_items || []).filter((i) => i.project_id === id),
     measurements = (controlsData.measurements || []).filter((m) => m.project_id === id);
   const rowsTable = (rows) =>
     `<div class="table-wrap"><table><thead><tr><th>Section / date</th><th>Record</th><th>Status</th><th>Allocated by</th>${workPackageData.can_allocate ? '<th>Action</th>' : ''}</tr></thead><tbody>${rows.map((r) => `<tr><td>${esc(r.label)}<br><small>${esc(r.date)}</small></td><td>${r.type === 'tasks' || r.type === 'reports' ? `<button class="report-link" ${r.type === 'tasks' ? 'data-project-task' : 'data-project-report'}="${esc(r.id)}">${esc(r.title)}</button>` : esc(r.title)}</td><td>${badge(r.status)}</td><td>${esc(r.link?.allocated_by_name || 'Unallocated')}<br><small>${date(r.link?.allocated_at)}</small></td>${workPackageData.can_allocate ? `<td><button class="linkbutton" data-package-link="${esc(r.type + ':' + r.id)}">${r.link ? 'Move / unallocate' : 'Assign package'}</button></td>` : ''}</tr>`).join('') || '<tr><td colspan="5" class="empty">No linked records.</td></tr>'}</tbody></table></div>`;
-  return `<div class="timeline-heading"><div><h3>Work packages</h3><p class="accounts-note">Uses your existing BOQ cost codes. Organize stages, floors, chainages and work sections here.</p></div>${uiCan('manage:boq') ? '<button class="btn" id="project-add-package">+ Add work package</button>' : ''}</div><div class="project-metrics"><div class="project-metric"><small>Work packages</small><strong>${packages.length}</strong></div><div class="project-metric"><small>Allocated records</small><strong>${records.length - unallocated.length}</strong></div><div class="project-metric"><small>Needs allocation</small><strong>${unallocated.length}</strong></div></div><p class="accounts-note">Each operational record belongs to one package. BOQ measurements belong through their BOQ item. Whole-record allocations do not split costs. Expense amounts below are a separate register, not a reconciled project cost or total of bills, wages and purchases.</p>${
-    packages
-      .map((p) => {
-        const linked = records.filter((r) => r.link?.cost_code_id === p.id),
-          boq = items.filter((i) => i.cost_code_id === p.id),
-          approved = measurements.filter(
-            (m) => m.status === 'Approved' && boq.some((i) => i.id === m.boq_item_id),
-          ),
-          expenses = linked
-            .filter((r) => r.type === 'expenses' && r.status === 'Approved')
-            .reduce((n, r) => n + Number(r.source.amount), 0);
-        return `<section class="project-section"><h3>${esc(p.code)} · ${esc(p.name)}</h3>${packageProgressSummary(id, p)}${uiCan('manage:timeline') && p.active !== false ? `<button class="btn secondary" data-package-timeline="${esc(p.id)}">${timelineData.some((stage) => stage.project_id === id && stage.cost_code_id === p.id) ? 'Update timeline stage' : '+ Plan timeline stage'}</button>` : ''}<p class="accounts-note">${p.parent_code ? 'Parent: ' + esc(p.parent_code) + ' · ' : ''}${p.active === false ? 'Inactive · ' : ''}${linked.length} linked records · ${boq.length} BOQ items · ${approved.length} approved measurements</p>${uiCan('view:expenses') ? `<p>Approved expense-register entries: <b>${money(expenses)}</b></p>` : ''}<details><summary>BOQ quantities and approved work</summary><div class="table-wrap"><table><thead><tr><th>Item</th><th>Revised quantity</th><th>Approved quantity</th><th>Complete</th></tr></thead><tbody>${
-          boq
-            .map((i) => {
-              const qty = approved
-                  .filter((m) => m.boq_item_id === i.id)
-                  .reduce((n, m) => n + Number(m.quantity), 0),
-                pct = Number(i.revised_quantity) > 0 ? (qty / Number(i.revised_quantity)) * 100 : 0;
-              return `<tr><td>${esc(i.item_no)} · ${esc(i.description)}</td><td>${formatQuantity(i.revised_quantity)} ${esc(i.unit)}</td><td>${formatQuantity(qty)} ${esc(i.unit)}</td><td>${pct.toFixed(1)}%${pct > 100 ? ' · exceeds revised quantity' : ''}</td></tr>`;
-            })
-            .join('') || '<tr><td colspan="4">No BOQ items available for this package.</td></tr>'
-        }</tbody></table></div></details><details><summary>Linked site records · ${linked.length}</summary>${rowsTable(linked)}</details></section>`;
-      })
-      .join('') ||
-    '<div class="summary-note">Add work packages here or import BOQ sections through Project controls. Existing BOQ cost codes appear automatically.</div>'
-  }<section class="project-section"><h3>Unallocated site records · ${unallocated.length}</h3><p class="accounts-note">These records remain in their original sections. Allocate them to organize this project; their approval, stock and financial effects stay unchanged.</p>${rowsTable(unallocated)}</section>`;
+  return `<details class="stage-package-records"><summary>BOQ quantities and package records</summary>${packages
+    .map((p) => {
+      const linked = records.filter((r) => r.link?.cost_code_id === p.id),
+        boq = items.filter((i) => i.cost_code_id === p.id),
+        approved = measurements.filter(
+          (m) => m.status === 'Approved' && boq.some((i) => i.id === m.boq_item_id),
+        ),
+        expenses = linked
+          .filter((r) => r.type === 'expenses' && r.status === 'Approved')
+          .reduce((n, r) => n + Number(r.source.amount), 0);
+      return `<section class="project-section"><h4>${esc(p.code)} · ${esc(p.name)}</h4><p class="accounts-note">${p.parent_code ? 'Parent: ' + esc(p.parent_code) + ' · ' : ''}${p.active === false ? 'Inactive · ' : ''}${linked.length} linked records · ${boq.length} BOQ items · ${approved.length} approved measurements</p>${uiCan('view:expenses') ? `<p>Approved expense-register entries: <b>${money(expenses)}</b></p>` : ''}<details><summary>BOQ quantities and approved work</summary><div class="table-wrap"><table><thead><tr><th>Item</th><th>Revised quantity</th><th>Approved quantity</th><th>Complete</th></tr></thead><tbody>${
+        boq
+          .map((i) => {
+            const qty = approved
+                .filter((m) => m.boq_item_id === i.id)
+                .reduce((n, m) => n + Number(m.quantity), 0),
+              opening = Number(i.opening_quantity || 0),
+              pct =
+                Number(i.revised_quantity) > 0
+                  ? ((opening + qty) / Number(i.revised_quantity)) * 100
+                  : 0;
+            return `<tr><td>${esc(i.item_no)} · ${esc(i.description)}</td><td>${formatQuantity(i.revised_quantity)} ${esc(i.unit)}</td><td>${formatQuantity(qty)} ${esc(i.unit)}</td><td>${pct.toFixed(1)}%${opening ? `<small>Includes opening quantity ${formatQuantity(opening, 3)} ${esc(i.unit)}</small>` : ''}${pct > 100 ? ' · exceeds revised quantity' : ''}</td></tr>`;
+          })
+          .join('') || '<tr><td colspan="4">No BOQ items available for this package.</td></tr>'
+      }</tbody></table></div></details><details><summary>Linked site records · ${linked.length}</summary>${rowsTable(linked)}</details></section>`;
+    })
+    .join(
+      '',
+    )}<section class="project-section"><h4>Unallocated site records · ${unallocated.length}</h4>${rowsTable(unallocated)}</section></details>`;
 }
-function bindWorkPackages(id) {
-  document
-    .querySelectorAll('[data-package-weight]')
-    .forEach(
-      (button) => (button.onclick = () => editPackageWeight(id, button.dataset.packageWeight)),
+async function ensureStagePackage(stage) {
+  const projectId = stage.project_id;
+  let packages = workPackageData.packages;
+  if (stage.cost_code_id) {
+    const existing = packages.find(
+      (item) =>
+        item.id === stage.cost_code_id && item.project_id === projectId && item.active !== false,
     );
-  document
-    .querySelectorAll('[data-package-timeline]')
-    .forEach(
-      (button) =>
-        (button.onclick = () =>
-          editMilestone(
-            id,
-            timelineData.find(
-              (m) => m.project_id === id && m.cost_code_id === button.dataset.packageTimeline,
-            )?.id,
-            button.dataset.packageTimeline,
-          )),
+    if (!existing) throw Error('Choose an active BOQ group for this stage.');
+    return existing;
+  }
+  const code = 'STAGE-' + stage.id;
+  const findGroup = () =>
+    packages.find(
+      (item) => item.project_id === projectId && item.code === code && item.active !== false,
     );
-  document.querySelector('#project-add-package')?.addEventListener('click', () => {
-    modal(
-      `<form id="package-form"><div class="modal-header"><h2>Add work package</h2><button type="button" data-close>×</button></div><div class="form-grid"><p class="accounts-note wide">Work package code is generated automatically when saved (WP-0001, WP-0002…). Numbering is separate for each project.</p><label class="field">Work section / location<input name="name" maxlength="200" required placeholder="Basement reinforcement"></label><label class="field">Parent package (optional)<select name="parent_code"><option value="">Top level</option>${workPackageData.packages
-        .filter((p) => p.project_id === id)
-        .map((p) => `<option value="${esc(p.code)}">${esc(p.code + ' · ' + p.name)}</option>`)
-        .join(
-          '',
-        )}</select></label></div><p class="form-error" role="alert"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn">Create package</button></div></form>`,
-    );
-    document.querySelector('#package-form').onsubmit = async (event) => {
-      event.preventDefault();
-      event.submitter.disabled = true;
-      try {
-        await api('project-controls/cost-codes', 'POST', {
-          ...Object.fromEntries(new FormData(event.target)),
-          project_id: id,
-          budget: 0,
-        });
-        close();
-        await refresh();
-        toast('Work package created');
-      } catch (error) {
-        event.target.querySelector('.form-error').textContent = error.message;
-        event.submitter.disabled = false;
-      }
-    };
+  let group = findGroup();
+  if (!group) {
+    try {
+      group = await api('project-controls/cost-codes', 'POST', {
+        project_id: projectId,
+        code,
+        name: stage.title.slice(0, 200),
+        budget: 0,
+      });
+    } catch (error) {
+      // Another session may have created the stage group before its link was saved.
+      ({ packages } = await api('work-packages'));
+      group = findGroup();
+      if (!group) throw error;
+    }
+  }
+  await api('timeline/' + stage.id, 'PATCH', {
+    action: 'link_package',
+    version: stage.version,
+    cost_code_id: group.id,
   });
-  document.querySelectorAll('[data-package-link]').forEach(
+  return group;
+}
+function addStageWorkPackage(stage) {
+  if (!stage.cost_code_id && !uiCan('manage:timeline'))
+    return toast('Ask a timeline manager to link this stage to a BOQ group.');
+  const id = stage.project_id;
+  const plan = uiCan('manage:timeline');
+  modal(`<form id="package-form"><div class="modal-header"><h2>Add work package</h2><button type="button" data-close aria-label="Close">×</button></div>
+    <div class="form-grid"><p class="wide">Stage <strong>${esc(stage.title)}</strong></p>
+    <label class="field wide">Work section / location<input name="name" maxlength="200" required placeholder="e.g. Clear vegetation"></label></div>
+    <p class="form-error" role="alert"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn">${plan ? 'Create package and plan its schedule' : 'Create package'}</button></div></form>`);
+  const form = $('#package-form');
+  let parent;
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    event.submitter.disabled = true;
+    let saved;
+    try {
+      parent ||= await ensureStagePackage(stage);
+      saved = await api('project-controls/cost-codes', 'POST', {
+        name: form.elements.name.value,
+        parent_code: parent.code,
+        project_id: id,
+        budget: 0,
+      });
+    } catch (error) {
+      form.querySelector('.form-error').textContent = error.message;
+      event.submitter.disabled = false;
+      return;
+    }
+    close();
+    toast('Work package added to ' + stage.title);
+    try {
+      await refresh();
+      if (plan) editMilestone(id, undefined, saved.id, stage);
+    } catch (error) {
+      toast(error.message);
+    }
+  };
+}
+function setupStagePackages(stage) {
+  const projectId = stage.project_id;
+  const model = stagePackageModel(project(projectId), timelineData, workPackageData.packages);
+  const existing = model.unattachedPackages().filter((item) => item.active !== false);
+  if (!existing.length) return toast('No BOQ groups are available for this stage.');
+  modal(`<form id="stage-package-setup-form"><div class="modal-header"><h2>Link existing BOQ group</h2><button type="button" data-close aria-label="Close">×</button></div>
+    <div class="form-grid"><p class="wide"><strong>${esc(stage.title)}</strong></p>
+    <label class="field wide">BOQ group<select name="package_id" required>
+      <option value="">Choose a BOQ group</option>
+      ${existing.map((item) => `<option value="${esc(item.id)}">${esc(item.code + ' · ' + item.name)}</option>`).join('')}
+    </select></label></div><p class="form-error" role="alert"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn">Link to stage</button></div></form>`);
+  const form = $('#stage-package-setup-form');
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    event.submitter.disabled = true;
+    try {
+      await api('timeline/' + stage.id, 'PATCH', {
+        action: 'link_package',
+        version: stage.version,
+        cost_code_id: form.elements.package_id.value,
+      });
+    } catch (error) {
+      form.querySelector('.form-error').textContent = error.message;
+      event.submitter.disabled = false;
+      return;
+    }
+    close();
+    toast('BOQ group linked to stage');
+    try {
+      await refresh();
+    } catch (error) {
+      toast(error.message);
+    }
+  };
+}
+
+function bindWorkPackages(id, root, packageIds) {
+  for (const button of root.querySelectorAll('[data-project-task]'))
+    button.onclick = () => viewTask(button.dataset.projectTask);
+  for (const button of root.querySelectorAll('[data-project-report]'))
+    button.onclick = () => viewReport(button.dataset.projectReport);
+  root.querySelectorAll('[data-package-link]').forEach(
     (button) =>
       (button.onclick = () => {
         const [type, recordId] = button.dataset.packageLink.split(':'),
@@ -2580,7 +2750,7 @@ function bindWorkPackages(id) {
         if (!record) return;
         modal(
           `<form id="package-link-form"><div class="modal-header"><h2>Assign work package</h2><button type="button" data-close>×</button></div><div class="form-grid"><p class="wide">${esc(record.title)}</p><label class="field wide">Work package<select name="cost_code_id"><option value="">Unallocated / general project</option>${workPackageData.packages
-            .filter((p) => p.project_id === id && p.active !== false)
+            .filter((p) => p.project_id === id && p.active !== false && packageIds.has(p.id))
             .map(
               (p) =>
                 `<option value="${esc(p.id)}" ${record.link?.cost_code_id === p.id ? 'selected' : ''}>${esc(p.code + ' · ' + p.name)}</option>`,
@@ -2933,8 +3103,10 @@ function bindWithoutAi() {
       csrf: session.csrf_token,
       company: branding.company_name,
     });
-  if (page === 'Site report builder')
-    loadSiteReportBuilder({
+  if (page === 'Site report builder' || (page === 'Approvals' && tab === 'site_report_packages')) {
+    const entry = siteReportEntry;
+    siteReportEntry = undefined;
+    pageReady = loadSiteReportBuilder({
       root: document.querySelector('#site-report-builder-host'),
       api,
       modal,
@@ -2945,7 +3117,12 @@ function bindWithoutAi() {
       enhanceDataTables,
       csrf: session.csrf_token,
       company: branding.company_name,
+      entry,
+      approvalOnly: page === 'Approvals',
+      canViewHistory: pageAllowed('Daily progress'),
+      openHistory: () => searchNavigate('Daily progress').catch((error) => toast(error.message)),
     });
+  }
   if (page === 'RFIs & submittals')
     pageReady = loadCorrespondence({
       root: document.querySelector('#correspondence-host'),
@@ -3215,7 +3392,10 @@ function bindWithoutAi() {
         projectDashboardState = null;
         page = b.dataset.page;
         if (isProcurementPage(page)) procurementNavExpanded = true;
-        if (page === 'Projects') projectPortfolioView = 'register';
+        if (page === 'Projects') {
+          projectPortfolioView = 'register';
+          projectPortfolioStatus = '';
+        }
         if (globalThis.matchMedia?.('(max-width:750px)').matches) {
           sidebarCollapsed = true;
           localStorage.setItem('nirman-sidebar', 'collapsed');
@@ -3524,44 +3704,12 @@ function viewTask(id) {
     user: session.user,
     reports: data.daily_reports,
     viewReport,
-    createReport: (task) => {
-      create('daily_reports');
-      const f = $('#record-form');
-      f.elements.project_id.value = task.project_id;
-      f.elements.activity.value = task.title;
-      f.elements.project_id.dispatchEvent(new Event('change'));
-    },
+    createReport: (task) =>
+      openDailySiteReport({
+        projectId: task.project_id,
+        task: { id: task.id, title: task.title },
+      }),
   });
-}
-function setupReportTaskHint(form) {
-  const hint = document.createElement('div');
-  hint.className = 'task-report-hint';
-  form.querySelector('.form-grid').append(hint);
-  function update() {
-    const pid = form.elements.project_id.value,
-      reportDay = form.elements.report_date.value;
-    const tasks = data.tasks.filter(
-      (t) =>
-        t.project_id === pid &&
-        t.status === 'Done' &&
-        (!t.linked_report_id || t.linked_report_status === 'Rejected') &&
-        t.completed_at &&
-        new Intl.DateTimeFormat('en-CA', {
-          timeZone: 'Asia/Kathmandu',
-          year: 'numeric',
-          month: '2-digit',
-          day: '2-digit',
-        }).format(new Date(t.completed_at)) <= reportDay,
-    );
-    hint.innerHTML = tasks.length
-      ? '<b>Completed tasks included automatically</b><ul>' +
-        tasks.map((t) => '<li>' + esc(t.title) + ' · ' + esc(t.assignee) + '</li>').join('') +
-        '</ul>Their current discussions and histories will be saved with this report.'
-      : 'Completed, unreported tasks up to this report date are included automatically. You can also attach a completed task to a pending report from its task details.';
-  }
-  form.elements.project_id.addEventListener('change', update);
-  form.elements.report_date.addEventListener('change', update);
-  update();
 }
 
 function aiChatView() {
@@ -3668,6 +3816,7 @@ function bind() {
 }
 
 function openProjectWorkspace(id, selected = 'Overview', from = '', to = '') {
+  if (selected === 'Work packages') selected = 'Timeline';
   const p = project(id);
   if (!p) return toast('Project is unavailable');
   if (!pageAllowed('Projects'))
@@ -3735,6 +3884,7 @@ function openProjectWorkspace(id, selected = 'Overview', from = '', to = '') {
       procurement: procurementData,
       resources: resourceData,
       stages: timelineData,
+      workPackages: workPackageData.packages,
       user: session.user,
       money,
       enhanceDataTables,
@@ -3744,8 +3894,20 @@ function openProjectWorkspace(id, selected = 'Overview', from = '', to = '') {
       onBack: () => openProjectWorkspace(id, 'Timeline'),
       onProgress: () => updateStageCompletion(stageId),
       onPlan: () => editMilestone(id, stageId),
+      onPackageSetup: () => setupStagePackages(stage),
+      onStageProjectShare: () => editStageProjectShare(stage),
+      onAddPackage: () => addStageWorkPackage(stage),
+      renderPackageRecords: (packageIds) => workPackagesHtml(id, packageIds),
+      bindPackageRecords: (root, packageIds) => bindWorkPackages(id, root, packageIds),
+      onPlanPackage: (packageId) => editMilestone(id, undefined, packageId, stage),
+      onStartPackage: (packageId) =>
+        startTimelineStage(packageId, 'Stage:' + stageId + ':Work packages'),
+      onOpenPackageStage: (childId) => openProjectWorkspace(id, 'Stage:' + childId + ':Overview'),
+      onPackageShare: (packageId) =>
+        editPackageWeight(id, packageId, 'Stage:' + stageId + ':Work packages'),
       onStart: () => startTimelineStage(stageId),
       onReport: () => createStageReport(stageId),
+      onViewSiteReport: (reportId) => openDailySiteReport({ projectId: id, reportId }),
       onViewReport: viewReport,
       onViewWorker: (workerId) =>
         openWorkerDetail({
@@ -3840,10 +4002,9 @@ function openProjectWorkspace(id, selected = 'Overview', from = '', to = '') {
   const tabs = [
     'Overview',
     'Progress & reports',
-    'Work packages',
+    'Timeline',
     ...(uiCan('view:commerce') && uiCan('view:expenses') ? ['Cost reconciliation'] : []),
     'Activity',
-    'Timeline',
     ...(uiCan('view:documents') ? ['Documents'] : []),
     ...(uiCan('view:quality') ? ['Quality & inspections'] : []),
     ...(uiCan('view:safety') ? ['Safety & risks'] : []),
@@ -3891,7 +4052,20 @@ function openProjectWorkspace(id, selected = 'Overview', from = '', to = '') {
   const approvedUnits = new Map();
   for (const r of reports.filter((r) => r.status === 'Approved' && r.quantity != null && r.unit))
     approvedUnits.set(r.unit, (approvedUnits.get(r.unit) || 0) + Number(r.quantity || 0));
-  const progressBlock = `<div class="project-progress"><div><b>${p.progress_source === 'work_packages' ? 'Calculated project progress' : 'Physical progress'}</b><strong>${progress}%</strong></div><progress max="100" value="${progress}" aria-label="Actual physical progress">${progress}%</progress><div><span>Planned ${planned}%</span><span>${gap === 0 ? 'On plan' : Math.abs(gap) + ' percentage points ' + (gap > 0 ? 'ahead' : 'behind')}</span></div><progress class="planned" max="100" value="${planned}" aria-label="Planned physical progress">${planned}%</progress></div>${note(p.progress_source === 'work_packages' ? 'Calculated from work-package shares × stage completion. Automatic packages share the remaining percentage equally. Parent groups roll up children without double counting.' : 'No active work packages yet: showing the previously recorded project percentage.')}${(p.work_package_progress?.warnings || []).map((w) => `<p class="summary-note">${esc(w)}</p>`).join('')}`;
+  const progressExplanation = p.opening_progress
+    ? p.opening_progress.scope === 'remaining'
+      ? 'Opening progress plus completion of the remaining work.'
+      : 'Full-project stage progress includes work completed before onboarding. The opening percentage stays visible until the tracked total catches up.'
+    : p.progress_source === 'timeline_stage_shares'
+      ? 'Calculated from fixed main stage shares and their weighted work-package completion.'
+      : p.progress_source === 'work_packages'
+        ? 'Calculated from work-package shares × stage completion. Automatic packages share the remaining percentage equally.'
+        : 'Showing the recorded project percentage.';
+  const openingBlock = projectOpeningSummary(
+    p,
+    uiCan('create:projects') || uiCan('manage:timeline'),
+  );
+  const progressBlock = `<div class="project-progress"><div><b>${['work_packages', 'milestones', 'timeline_stage_shares'].includes(p.progress_source) ? 'Calculated project progress' : 'Physical progress'}</b><strong>${progress}%</strong></div><progress max="100" value="${progress}" aria-label="Actual physical progress">${progress}%</progress><div><span>Planned ${planned}%</span><span>${gap === 0 ? 'On plan' : Math.abs(gap) + ' percentage points ' + (gap > 0 ? 'ahead' : 'behind')}</span></div><progress class="planned" max="100" value="${planned}" aria-label="Planned physical progress">${planned}%</progress></div>${note(progressExplanation)}${(p.work_package_progress?.warnings || []).map((w) => `<p class="summary-note">${esc(w)}</p>`).join('')}`;
   const basics = `<dl class="project-facts">${[['Client', p.client], ['Project manager', p.manager], ['Site location', p.location], ['Region', p.district + ' · ' + p.province], ['Start date', date(p.start_date)], ['Target completion', date(p.end_date)], ...(uiCan('view:project_values') ? [['Contract value', money(p.budget)]] : []), ...('spent' in p ? [['Recorded expenditure', money(p.spent)]] : [])].map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>`;
   const commandCentre = `<section class="project-command-centre"><div class="command-centre-head"><div><span class="command-eyebrow">Project command centre</span><h2>${esc(healthLabel)}</h2><p>Live operational signals for ${esc(p.name)}.</p></div><div class="command-health ${criticalCount ? 'attention' : ''}"><strong>${criticalCount}</strong><span>open signal${criticalCount === 1 ? '' : 's'}</span></div></div><div class="command-kpis"><article><small>Physical progress</small><strong>${progress}%</strong><span>${gap === 0 ? 'On plan' : `${Math.abs(gap)} points ${gap > 0 ? 'ahead' : 'behind'}`}</span></article><article><small>Pending decisions</small><strong>${pendingDecisions}</strong><span>Reports, expenses and materials</span></article><article class="${overdueTasks.length ? 'risk' : ''}"><small>Overdue tasks</small><strong>${overdueTasks.length}</strong><button data-command-section="Tasks">Review tasks →</button></article><article class="${lowMaterials.length ? 'risk' : ''}"><small>Stock shortages</small><strong>${lowMaterials.length}</strong><button data-command-section="Materials">Review materials →</button></article></div><div class="command-signals"><button data-command-section="Safety & risks" class="${openSafety.some((record) => Number(record.risk_score) >= 15) ? 'critical' : ''}"><span>Safety & risks</span><strong>${openSafety.length} open</strong><small>${openSafety.filter((record) => Number(record.risk_score) >= 15).length} high-risk</small></button><button data-command-section="Quality & inspections"><span>Quality</span><strong>${openQuality.length} open</strong><small>${openQuality.filter((record) => record.due_date && date(record.due_date) < today()).length} overdue</small></button><button data-command-section="Equipment"><span>Equipment</span><strong>${pendingMaintenance.length} issues</strong><small>Maintenance requiring follow-up</small></button><button data-command-section="Progress & reports"><span>Site reporting</span><strong>${reports.filter((record) => record.status === 'Pending').length} pending</strong><small>${reports.length} reports in period</small></button></div>${criticalCount || pendingDecisions ? `<div class="command-priority"><div><strong>Management attention</strong><p>${overdueTasks.length ? `${overdueTasks.length} overdue task${overdueTasks.length === 1 ? '' : 's'}. ` : ''}${lowMaterials.length ? `${lowMaterials.length} material shortage${lowMaterials.length === 1 ? '' : 's'}. ` : ''}${pendingDecisions ? `${pendingDecisions} decision${pendingDecisions === 1 ? '' : 's'} awaiting review.` : ''}</p></div><button class="btn secondary" data-command-section="Activity">Open project activity</button></div>` : '<div class="command-priority clear"><strong>No critical operational exceptions currently recorded.</strong></div>'}</section>`;
   let content = '';
@@ -3901,6 +4075,7 @@ function openProjectWorkspace(id, selected = 'Overview', from = '', to = '') {
       commandCentre +
       projectStageSummaryHtml(id) +
       progressBlock +
+      openingBlock +
       `<div class="project-metrics">${metric('Reports', reports.length, reports.filter((r) => r.status === 'Approved').length + ' approved · ' + reports.filter((r) => r.status === 'Pending').length + ' pending')}${metric('Tasks', completed + ' / ' + tasks.length, 'Completed across the project')}${metric('Assigned staff', staff.length, 'Project staff register')}${metric('Equipment / materials', equipment.length + ' / ' + materials.length, 'Registered equipment / stock items')}</div>` +
       basics +
       section('Recent daily progress', reportTable()) +
@@ -3910,15 +4085,18 @@ function openProjectWorkspace(id, selected = 'Overview', from = '', to = '') {
   if (selected === 'Cost reconciliation')
     content =
       '<section id="cost-reconciliation" aria-live="polite">Loading project cost reconciliation…</section>';
-  if (selected === 'Work packages') content = workPackagesHtml(id);
   if (selected === 'Activity')
     content =
       '<section id="project-activity" aria-live="polite">Loading project activity…</section>';
   if (selected === 'Timeline') content = projectTimelineHtml(id);
   if (selected === 'Progress & reports')
     content =
+      (['create:daily_reports', 'verify:site_reports', 'approve:daily_reports'].some(uiCan)
+        ? '<div class="actions"><button class="btn secondary" type="button" data-generate-project-report>Generate daily report</button></div>'
+        : '') +
       section('Daily report history', reportTable()) +
       progressBlock +
+      openingBlock +
       `<div class="project-metrics">${metric('Approved reports', reports.filter((r) => r.status === 'Approved').length, 'Within selected dates')}${metric('Pending review', reports.filter((r) => r.status === 'Pending').length, 'Click a report to inspect or review')}${metric('Rejected reports', reports.filter((r) => r.status === 'Rejected').length, 'Preserved for history')}</div>` +
       section(
         'Approved work quantities',
@@ -4061,47 +4239,78 @@ function openProjectWorkspace(id, selected = 'Overview', from = '', to = '') {
       note(
         'Group attendance is a separate summary. It is not added again to individual wages or payments.',
       );
-  if (selected === 'Materials')
-    content =
-      section(
-        'Project material stock',
-        table(
-          ['Material', 'Current stock', 'Minimum stock', 'Stock health'],
-          materials.map((r) => [
-            esc(r.name),
-            `${formatQuantity(r.stock)} ${esc(r.unit)}`,
-            `${formatQuantity(r.minimum)} ${esc(r.unit)}`,
-            badge(Number(r.stock) < Number(r.minimum) ? 'At risk' : 'On track'),
-          ]),
-        ) +
-          note(
-            'These are current stock balances. Store balances include receipts, issues and returns. An issue records materials handed to a work team; it does not prove consumption.',
+  let projectMaterialContext;
+  if (selected === 'Materials') {
+    const records = {
+      ...resourceData,
+      materials: projectMaterials,
+      material_transactions: scoped(resourceData.material_transactions).filter((movement) =>
+        inRange(movement, 'transaction_date'),
+      ),
+      material_stock_counts: scoped(resourceData.material_stock_counts),
+      material_use_events: scoped(resourceData.material_use_events),
+      equipment: scoped(resourceData.equipment),
+      equipment_fuel_requests: scoped(resourceData.equipment_fuel_requests),
+    };
+    const procurement = { ...procurementData };
+    for (const key of [
+      'requests',
+      'purchase_orders',
+      'goods_receipts',
+      'rfqs',
+      'quotations',
+      'sourcing_events',
+      'supplier_bills',
+      'stock_issues',
+      'store_requests',
+      'store_stages',
+      'store_issues',
+    ])
+      procurement[key] = scoped(procurement[key]);
+    const defaultSection = [
+      'can_request',
+      'can_verify',
+      'can_approve',
+      'can_order',
+      'can_receive',
+      'can_manage_sourcing',
+      'can_approve_sourcing',
+    ].some((permission) => procurement[permission])
+      ? 'requests'
+      : procurement.can_request_store || procurement.can_issue_store
+        ? 'store'
+        : 'stock';
+    projectMaterialContext = {
+      page: 'Materials',
+      records,
+      projects: [p],
+      can: uiCan,
+      user: session.user,
+      procurement,
+      projectId: id,
+      materialSection: projectMaterialSections.get(id) || defaultSection,
+    };
+    content = siteResourcesView(projectMaterialContext);
+    if (uiCan('view:commerce')) {
+      content += `<details class="project-material-bills"><summary>Purchase bill line items</summary>${table(
+        ['Bill / date', 'Party', 'Item', 'Quantity', 'Rate', 'Line amount', 'Bill status'],
+        bills
+          .filter((bill) => bill.type === 'Purchase')
+          .sort((a, b) => date(b.bill_date).localeCompare(date(a.bill_date)))
+          .flatMap((bill) =>
+            (bill.lines || []).map((line) => [
+              `${esc(bill.number)}<br>${date(bill.bill_date)}`,
+              esc(partyName(bill.party_id)),
+              esc(line.description),
+              `${formatQuantity(line.quantity)} ${esc(line.unit)}`,
+              money(line.rate),
+              money(line.total),
+              badge(bill.status),
+            ]),
           ),
-      ) +
-      (uiCan('view:commerce')
-        ? section(
-            'Purchase bill line items',
-            table(
-              ['Bill / date', 'Party', 'Item', 'Quantity', 'Rate', 'Line amount', 'Bill status'],
-              bills
-                .filter((b) => b.type === 'Purchase')
-                .flatMap((b) =>
-                  (b.lines || []).map((l) => [
-                    `${esc(b.number)}<br>${date(b.bill_date)}`,
-                    esc(partyName(b.party_id)),
-                    esc(l.description),
-                    `${formatQuantity(l.quantity)} ${esc(l.unit)}`,
-                    money(l.rate),
-                    money(l.total),
-                    badge(b.status),
-                  ]),
-                ),
-            ) +
-              note(
-                'Purchase bill lines show recorded purchases, including any services. They do not prove delivery or consumption.',
-              ),
-          )
-        : '');
+      )}</details>`;
+    }
+  }
   if (selected === 'Equipment')
     content =
       section(
@@ -4114,24 +4323,6 @@ function openProjectWorkspace(id, selected = 'Overview', from = '', to = '') {
       note(
         'Hours are the recorded cumulative equipment readings. Daily machine logs and approved refill and maintenance records are shown below. Fuel refilled is not measured consumption.',
       );
-  if (selected === 'Materials') {
-    const moves = scoped(resourceData.material_transactions).filter((r) =>
-      inRange(r, 'transaction_date'),
-    );
-    content += section(
-      'Site store movements',
-      table(
-        ['Date / slip', 'Material', 'Movement', 'Quantity', 'Work team / destination'],
-        moves.map((r) => [
-          date(r.transaction_date) + '<br>' + esc(r.reference),
-          esc(resourceData.materials.find((m) => m.id === r.material_id)?.name || 'Material'),
-          badge(r.type),
-          formatQuantity(r.quantity),
-          esc(r.party) + '<small>' + esc(r.destination || r.remarks) + '</small>',
-        ]),
-      ),
-    );
-  }
   if (selected === 'Equipment') {
     const logs = scoped(resourceData.equipment_logs).filter((r) => inRange(r, 'log_date')),
       fuel = scoped(resourceData.equipment_fuel_requests).filter(
@@ -4313,6 +4504,14 @@ function openProjectWorkspace(id, selected = 'Overview', from = '', to = '') {
     history.pushState(null, '', '#projects');
     refresh().catch((e) => toast(e.message));
   };
+  host
+    .querySelector('[data-edit-opening-progress]')
+    ?.addEventListener('click', () =>
+      editProjectOpening({ project: p, api, modal, close, refresh, toast }),
+    );
+  host
+    .querySelector('[data-generate-project-report]')
+    ?.addEventListener('click', () => openDailySiteReport({ projectId: id }));
   bindWorkerDetails();
   document.querySelectorAll('[data-overview-stage]').forEach(
     (button) =>
@@ -4324,9 +4523,48 @@ function openProjectWorkspace(id, selected = 'Overview', from = '', to = '') {
           ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }),
   );
+  let materialsReady;
+  if (projectMaterialContext) {
+    const selectSection = (section) => {
+      projectMaterialSections.set(id, section);
+      return openProjectWorkspace(id, selected, from, to);
+    };
+    materialsReady = bindSiteResources({
+      ...projectMaterialContext,
+      api,
+      modal,
+      close,
+      refresh,
+      toast,
+      enhanceDataTables,
+      csrf: session.csrf_token,
+      company: branding.company_name,
+      transferProjects: data.projects,
+      onMaterialSection: selectSection,
+    });
+    host.querySelectorAll('[data-material-update]').forEach((button) => {
+      button.onclick = async () => {
+        const { materialUpdate, materialRecord } = button.dataset;
+        await selectSection(materialUpdate);
+        const row = host.querySelector(
+          `#material-panel [data-record-id="${CSS.escape(materialRecord)}"]`,
+        );
+        if (!row) return;
+        row.closest('details')?.setAttribute('open', '');
+        if (row.matches('tr')) revealTableRow(row);
+        row.scrollIntoView({ block: 'center' });
+        row.classList.add('notification-highlight');
+        const control = row.querySelector('button, a');
+        if (control) control.focus({ preventScroll: true });
+        else {
+          row.tabIndex = -1;
+          row.focus({ preventScroll: true });
+        }
+      };
+    });
+  }
   if (selected === 'Safety & risks') openSafetyPanel(id);
   if (selected === 'Quality & inspections') openQualityPanel(id);
-  if (selected === 'Work packages') bindWorkPackages(id);
   if (selected === 'Cost reconciliation')
     loadCostReconciliation({
       id,
@@ -4397,23 +4635,25 @@ function openProjectWorkspace(id, selected = 'Overview', from = '', to = '') {
       toast(err.message);
     }
   };
+  return materialsReady;
 }
 
-function setupExpenseMilestone(form, kind = 'expenses') {
+function setupExpenseMilestone(form) {
   const label = document.createElement('label');
   label.className = 'field wide';
   label.innerHTML = 'Project milestone (optional)<select name="milestone_id"></select>';
   form.querySelector('.form-grid').append(label);
   const update = () => {
+    const { stages, preferred } = workStageOptions(
+      timelineData.filter((stage) => stage.project_id === form.elements.project_id.value),
+      today(),
+    );
     form.elements.milestone_id.innerHTML =
-      '<option value="">' +
-      (kind === 'daily_reports' ? 'General project report' : 'General project expense') +
-      '</option>' +
-      timelineData
-        .filter((m) => m.project_id === form.elements.project_id.value)
+      '<option value="">General project expense</option>' +
+      stages
         .map(
-          (m) =>
-            `<option value="${m.id}">${esc(m.title)} · ${date(m.start_date)} – ${date(m.end_date)}</option>`,
+          (stage) =>
+            `<option value="${esc(stage.id)}" ${preferred.length === 1 && preferred[0].id === stage.id ? 'selected' : ''}>${esc(stage.title)} · ${date(stage.start_date)} – ${date(stage.end_date)}</option>`,
         )
         .join('');
   };
@@ -4423,22 +4663,111 @@ function setupExpenseMilestone(form, kind = 'expenses') {
 function projectGanttHtml(id, milestones) {
   const model = buildGanttModel(milestones, today());
   if (!model) return '';
-  return `<section class="gantt-card" aria-labelledby="gantt-title"><div class="timeline-heading"><div><h3 id="gantt-title">Interactive Gantt plan</h3><p>Current plan, original baseline and physical progress · ${model.start} to ${model.end}</p></div><div class="gantt-legend"><span class="current">Current</span><span class="baseline">Baseline</span><span class="warning">Date conflict</span></div></div><div class="gantt-scroll"><div class="gantt-chart" style="--gantt-days:${model.span}"><div class="gantt-axis-label">Milestone</div><div class="gantt-axis">${model.ticks.map((tick) => `<span style="left:${tick.left}%">${esc(tick.label)}</span>`).join('')}<i class="gantt-today" style="left:${model.todayLeft}%"><b>Today</b></i></div>${model.rows
+  return `<section class="gantt-card" aria-labelledby="gantt-title"><div class="timeline-heading"><div><h3 id="gantt-title">Interactive Gantt plan</h3><p>Bars show physical completion · ${model.start} to ${model.end}</p></div><div class="gantt-legend"><span class="current">Current</span><span class="baseline">Baseline</span><span class="warning">Date conflict</span></div></div><div class="gantt-scroll"><div class="gantt-chart" style="--gantt-days:${model.span}"><div class="gantt-axis-label">Milestone</div><div class="gantt-axis">${model.ticks.map((tick) => `<span style="left:${tick.left}%">${esc(tick.label)}</span>`).join('')}<i class="gantt-today" style="left:${model.todayLeft}%"><b>Today</b></i></div>${model.rows
+    .filter((stage) => !stage.depth || !workStageComplete(stage))
     .map(
       (stage) =>
-        `<div class="gantt-label"><button class="report-link" data-stage-open="${esc(stage.id)}">${esc(stage.title)}</button><small>${date(stage.start_date)} → ${date(stage.end_date)}</small></div><div class="gantt-track" data-gantt-track><span class="gantt-baseline" style="left:${stage.baselineLeft}%;width:${stage.baselineWidth}%"></span><button class="gantt-bar${stage.dependencyConflict ? ' has-conflict' : ''}" style="left:${stage.left}%;width:${stage.width}%" data-gantt-stage="${esc(stage.id)}" draggable="${uiCan('manage:timeline')}" aria-label="${esc(stage.title)}: ${stage.progress}% complete. ${uiCan('manage:timeline') ? 'Drag to reschedule.' : ''}"><span style="width:${Math.max(0, Math.min(100, Number(stage.progress)))}%"></span><b>${esc(stage.progress)}%</b></button>${uiCan('manage:timeline') ? `<div class="gantt-nudge"><button type="button" data-gantt-shift="-1" data-stage-id="${esc(stage.id)}" aria-label="Move ${esc(stage.title)} one day earlier">←</button><button type="button" data-gantt-shift="1" data-stage-id="${esc(stage.id)}" aria-label="Move ${esc(stage.title)} one day later">→</button></div>` : ''}${stage.dependencyConflict ? '<em title="Planned start overlaps a predecessor">!</em>' : ''}</div>`,
+        `<div class="gantt-label" style="--package-depth:${Math.min(stage.depth || 0, 3)}"><button class="report-link" data-stage-open="${esc(stage.id)}">${esc(stage.title)}</button><small>${stage.depth ? 'Work package · ' : 'Main stage · '}${date(stage.start_date)} → ${date(stage.end_date)}</small></div><div class="gantt-track" data-gantt-track><span class="gantt-baseline" style="left:${stage.baselineLeft}%;width:${stage.baselineWidth}%"></span><button class="gantt-bar${stage.dependencyConflict ? ' has-conflict' : ''}" style="left:${stage.left}%;width:${stage.width}%" data-gantt-stage="${esc(stage.id)}" draggable="${uiCan('manage:timeline')}" aria-label="${esc(stage.title)}: ${stage.displayProgress ?? stage.progress}% complete. ${uiCan('manage:timeline') ? 'Drag to reschedule.' : ''}"><span style="width:${Math.max(0, Math.min(100, Number(stage.displayProgress ?? stage.progress)))}%"></span><b>${esc(stage.displayProgress ?? stage.progress)}%</b></button>${uiCan('manage:timeline') ? `<div class="gantt-nudge"><button type="button" data-gantt-shift="-1" data-stage-id="${esc(stage.id)}" aria-label="Move ${esc(stage.title)} one day earlier">←</button><button type="button" data-gantt-shift="1" data-stage-id="${esc(stage.id)}" aria-label="Move ${esc(stage.title)} one day later">→</button></div>` : ''}${stage.dependencyConflict ? '<em title="Planned start overlaps a predecessor">!</em>' : ''}</div>`,
     )
     .join(
       '',
     )}</div></div><p class="accounts-note">Drag a current-plan bar, or use its arrow controls, to propose a new start date. Saving retains the original baseline and actual dates. A warning marks planned work that starts before a predecessor finishes.</p></section>`;
 }
+function timelineSharePlan(current, model) {
+  const totals = current.timeline_stage_progress;
+  const capacity =
+    totals?.available ??
+    (current.opening_progress?.scope === 'remaining'
+      ? 100 - Number(current.opening_progress.percent)
+      : 100);
+  const rows = model.orderedStages().filter((stage) => stage.depth === 0);
+  if (!rows.length) return '';
+  return `<section class="project-section timeline-share-plan">
+    <div class="timeline-heading"><div><h3>Main stage shares</h3><p>Set each main stage’s share of the whole project. Work packages divide the share of their stage.</p></div></div>
+    <p class="timeline-share-total">${
+      totals
+        ? `<strong>${sharePercent(totals.allocated)} assigned</strong><span>${sharePercent(totals.unallocated)} unassigned</span>${totals.opening ? `<span>${sharePercent(totals.opening)} opening progress</span>` : ''}`
+        : `<span>${sharePercent(capacity)} available for main stages. Enter a share to start using timeline weights.</span>`
+    }</p>
+    <div class="timeline-share-rows">${rows
+      .map((stage) => {
+        const weighted = model.stageProgress.get(stage.id);
+        return `<article class="timeline-share-row">
+        <button type="button" class="report-link" data-stage-open="${esc(stage.id)}">${esc(stage.title)}</button>
+        <div><small>Share of whole project</small><strong>${stage.project_share == null ? 'Unassigned' : sharePercent(stage.project_share)}</strong></div>
+        <div><small>Stage completion</small><strong>${sharePercent(stage.displayProgress)}</strong></div>
+        ${totals ? `<div><small>Project contribution</small><strong>${progressPoints(weighted?.contribution || 0)}</strong></div>` : ''}
+        ${uiCan('manage:timeline') ? `<button type="button" class="btn secondary" data-stage-share-edit="${esc(stage.id)}">Set project share</button>` : ''}
+      </article>`;
+      })
+      .join('')}</div>
+  </section>`;
+}
+function editStageProjectShare(stage) {
+  if (!stage) return;
+  const current = project(stage.project_id);
+  const budget = current.timeline_stage_progress;
+  const capacity =
+    budget?.available ??
+    (current.opening_progress?.scope === 'remaining'
+      ? 100 - Number(current.opening_progress.percent)
+      : 100);
+  const remaining = capacity - (budget?.allocated || 0) + Number(stage.project_share || 0);
+  modal(`<form id="stage-share-form"><div class="modal-header"><h2>Project share · ${esc(stage.title)}</h2><button type="button" data-close aria-label="Close">×</button></div>
+    <div class="form-grid"><label class="field wide">Stage share of total project (%)<input type="number" name="project_share" min="0.001" max="${Math.round(remaining * 1000) / 1000}" step="0.001" value="${esc(stage.project_share ?? '')}" placeholder="e.g. 6">
+    <small>${sharePercent(remaining)} available for this stage. Leave blank to clear its share.</small></label>
+    <p class="accounts-note wide">Enter 6 for a stage that covers 6% of the project. Its packages divide 100% of that stage, so it contributes 6 percentage points when fully complete.</p>
+    ${!budget ? '<p class="summary-note wide">Saving the first share switches project progress to timeline weighting. Assign shares to the other main stages to cover the full scope.</p>' : ''}</div>
+    <p class="form-error" role="alert"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn">Save project share</button></div></form>`);
+  const form = $('#stage-share-form');
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    event.submitter.disabled = true;
+    try {
+      await api('timeline/' + stage.id, 'PATCH', {
+        action: 'project_share',
+        project_share: form.elements.project_share.value,
+        version: stage.version,
+      });
+    } catch (error) {
+      form.querySelector('.form-error').textContent = error.message;
+      event.submitter.disabled = false;
+      return;
+    }
+    close();
+    await refresh();
+    toast('Stage project share saved');
+  };
+}
+function timelineStagePackages(stage, model) {
+  const group = model.packageFor(stage);
+  const rows = group ? model.descendants(group) : [];
+  const { open, completed, inactive } = packageRowsByStatus(rows, today());
+  const history = [...completed, ...inactive];
+  const list = (items) =>
+    `<ul>${items
+      .map(
+        ({ pkg, depth, stage: scheduled, progress }) => `<li>
+      ${scheduled ? `<button type="button" class="report-link" data-stage-open="${esc(scheduled.id)}">${esc(pkg.name)}</button>` : `<strong>${esc(pkg.name)}</strong>`}
+      <span>${progress ? `${sharePercent(progress.weight)} of ${depth ? 'parent package' : 'this stage'} · ` : ''}${scheduled ? `${sharePercent(progress?.progress ?? scheduled.progress)} complete · ${date(scheduled.start_date)} → ${date(scheduled.end_date)}` : 'Unscheduled'}${pkg.active === false ? ' · Inactive' : ''}</span>
+    </li>`,
+      )
+      .join('')}</ul>`;
+  return `<section class="timeline-stage-packages" aria-label="Work packages for ${esc(stage.title)}">
+    <div class="timeline-heading"><h4>Work packages <small>${open.length} open</small></h4><button type="button" class="btn secondary" data-stage-packages="${esc(stage.id)}">Manage work packages</button></div>
+    ${open.length ? list(open) : '<p>No open work packages.</p>'}
+    ${history.length ? `<details class="stage-package-history"><summary>Completed / inactive work packages · ${history.length}</summary>${list(history)}</details>` : ''}
+  </section>`;
+}
 function projectTimelineHtml(id) {
+  const current = project(id);
   const ms = timelineData
       .filter((m) => m.project_id === id)
       .sort(
         (a, b) =>
           date(a.start_date).localeCompare(date(b.start_date)) || a.title.localeCompare(b.title),
       ),
+    packageModel = stagePackageModel(current, ms, workPackageData.packages),
     asOf = new Intl.DateTimeFormat('en-CA', {
       timeZone: project(id)?.review_settings?.time_zone || 'Asia/Kathmandu',
     }).format(new Date());
@@ -4468,27 +4797,47 @@ function projectTimelineHtml(id) {
             ),
     weight = ms.reduce((n, m) => n + Number(m.weight), 0),
     actual =
-      project(id).work_package_progress?.progress ??
+      (current.opening_progress || current.timeline_stage_progress
+        ? Number(current.progress)
+        : current.work_package_progress?.progress) ??
       (weight ? ms.reduce((n, m) => n + Number(m.progress) * Number(m.weight), 0) / weight : 0),
     planned =
-      project(id).work_package_progress?.planned ??
+      (current.opening_progress || current.timeline_stage_progress
+        ? Number(current.planned)
+        : current.work_package_progress?.planned) ??
       (weight ? ms.reduce((n, m) => n + expected(m) * Number(m.weight), 0) / weight : 0);
+  const calculated =
+    current.opening_progress ||
+    current.timeline_stage_progress ||
+    current.progress_source === 'work_packages';
+  const progressBasis = current.timeline_stage_progress
+    ? 'From fixed main stage shares'
+    : current.opening_progress
+      ? current.opening_progress.scope === 'remaining'
+        ? 'Opening progress and remaining-work schedule'
+        : 'Full-project schedule and opening progress'
+      : current.progress_source === 'work_packages'
+        ? 'From package shares and stage completion'
+        : 'Weighted by milestone work weight';
+  const stages = packageModel.orderedStages();
+  const unassignedPackages = new Set(packageModel.unattachedPackages().map(({ id }) => id));
   return (
-    scheduleControlHtml(id) +
-    `<div class="timeline-heading"><div><h3>Milestone schedule</h3><p class="accounts-note">Stage schedule · As of ${asOf} (${esc(project(id)?.review_settings?.time_zone || 'Asia/Kathmandu')})</p></div>${uiCan('manage:timeline') ? '<button class="btn" id="add-milestone">+ Add milestone</button>' : ''}</div><div class="project-metrics"><div class="project-metric"><small>${project(id).progress_source === 'work_packages' ? 'Calculated project progress' : 'Milestone progress'}</small><strong>${actual.toFixed(1)}%</strong><span>${project(id).progress_source === 'work_packages' ? 'From package shares and stage completion' : 'Weighted by milestone work weight'}</span></div><div class="project-metric"><small>Expected by today</small><strong>${planned.toFixed(1)}%</strong><span>Linear work plan within each milestone</span></div><div class="project-metric"><small>Overdue milestones</small><strong>${ms.filter((m) => date(m.end_date) < asOf && Number(m.progress) < 100).length}</strong><span>${ms.filter((m) => Number(m.progress) === 100).length} / ${ms.length} completed</span></div></div>${projectGanttHtml(id, ms)}<p class="accounts-note">Set stages such as site clearance, basement, ground floor, first floor and finishing. Stages can overlap. Project progress uses work-package shares when packages exist; unlinked stages do not add extra package progress. Update progress from site measurements.</p>${
-      ms
+    scheduleControlHtml(stages, packageModel) +
+    `<div class="timeline-heading"><div><h3>Timeline stages</h3><p class="accounts-note">Stage schedule · As of ${asOf} (${esc(current.review_settings?.time_zone || 'Asia/Kathmandu')})</p></div>${uiCan('manage:timeline') ? '<button type="button" class="btn" id="add-milestone">Add main stage</button>' : ''}</div><div class="project-metrics"><div class="project-metric"><small>${calculated ? 'Calculated project progress' : 'Milestone progress'}</small><strong>${current.timeline_stage_progress ? sharePercent(actual) : actual.toFixed(1) + '%'}</strong><span>${progressBasis}</span></div><div class="project-metric"><small>Expected by today</small><strong>${planned.toFixed(1)}%</strong><span>Based on the stage schedule</span></div><div class="project-metric"><small>Overdue milestones</small><strong>${stages.filter((m) => date(m.end_date) < asOf && Number(m.displayProgress) < 100).length}</strong><span>${stages.filter((m) => Number(m.displayProgress) === 100).length} / ${ms.length} completed</span></div></div>${timelineSharePlan(current, packageModel)}${projectGanttHtml(id, stages)}${
+      stages
+        .filter((stage) => stage.depth === 0)
         .map((m) => {
           const start = 0,
             width = 100,
             status =
-              Number(m.progress) === 100
+              Number(m.displayProgress) === 100
                 ? 'Completed'
                 : m.blocker_reason
                   ? 'Blocked'
-                  : m.actual_start || Number(m.progress) > 0
+                  : m.actual_start || Number(m.displayProgress) > 0
                     ? date(m.end_date) < asOf
                       ? 'Overdue'
-                      : Number(m.progress) < expected(m)
+                      : Number(m.displayProgress) < expected(m)
                         ? 'Behind plan'
                         : 'In progress'
                     : asOf < date(m.start_date)
@@ -4503,7 +4852,7 @@ function projectTimelineHtml(id) {
             pending = expenses
               .filter((r) => r.status === 'Pending')
               .reduce((n, r) => n + Number(r.amount), 0);
-          return `<article class="milestone-card ${Number(m.progress) >= 100 ? 'completed-stage-card' : ''}" id="milestone-${esc(m.id)}">${Number(m.progress) >= 100 ? `<details class="completed-stage"><summary><span class="completed-stage-title">${esc(m.title)}<small>${date(m.start_date)} → ${date(m.end_date)}${m.actual_finish ? ' · Finished ' + date(m.actual_finish) : ''}</small></span><span class="badge Completed">100% completed</span><span class="completed-stage-hint">View details</span></summary><div class="completed-stage-body">` : ''}<div class="timeline-heading"><div><h3><button class="report-link" data-stage-open="${esc(m.id)}">${esc(m.title)}</button></h3><p class="accounts-note">${m.cost_code_id ? esc((workPackageData.packages.find((w) => w.id === m.cost_code_id && w.project_id === id)?.code || 'Package') + ' · ' + (workPackageData.packages.find((w) => w.id === m.cost_code_id && w.project_id === id)?.name || 'Linked work package')) : 'General project stage · no work package'}</p><p>${date(m.start_date)} → ${date(m.end_date)} · ${m.target_working_days ? esc(m.target_working_days) + ' working days' : 'Target days not set'} · ${esc(stageCalendars[m.work_calendar || 'all'])}</p></div><div>${badge(status)} ${uiCan('manage:timeline') ? `<button class="linkbutton" data-milestone-edit="${m.id}">Update milestone</button>` : ''}</div></div><div class="milestone-track" aria-label="${esc(m.title)} stage completion"><div class="milestone-span" style="margin-left:${start}%;width:${width}%"><div style="width:${Number(m.progress)}%"></div></div></div><div class="milestone-numbers"><b>${esc(m.progress)}% complete</b><span>${expected(m).toFixed(0)}% expected today</span></div><p class="task-description">${esc(m.notes)}</p><div class="actions">${uiCan('manage:timeline') ? `<button class="btn" data-stage-progress="${esc(m.id)}">Update completion</button>` : ''}${uiCan('manage:timeline') && !m.actual_start && Number(m.progress) < 100 ? `<button class="btn" data-stage-start="${esc(m.id)}">Start stage</button>` : ''}${['comment:stages', 'manage:timeline', 'create:daily_reports', 'approve:daily_reports', 'create:tasks', 'comment:tasks'].some(uiCan) ? `<button class="btn secondary" data-stage-discuss="${esc(m.id)}">Stage discussion</button>` : ''}${uiCan('create:daily_reports') ? `<button class="btn secondary" data-stage-report="${esc(m.id)}">Create daily report</button>` : ''}</div><p class="accounts-note">Original baseline: ${date(m.baseline_start || m.history?.[0]?.start_date || m.start_date)} → ${date(m.baseline_end || m.history?.[0]?.end_date || m.end_date)}<br>Actual: ${date(m.actual_start) || 'Not recorded'} → ${date(m.actual_finish) || 'Not finished'}<br>Predecessors: ${(m.dependencies || []).map((id) => esc(timelineData.find((stage) => stage.id === id)?.title || id)).join(', ') || 'Independent stage'}</p>${uiCan('view:expenses') ? `<div class="milestone-costs"><span>Planned cost <b>${money(m.planned_cost)}</b></span><span>Approved expenses <b>${money(approved)}</b></span><span>Pending expenses <b>${money(pending)}</b></span><span>Budget remaining <b>${money(Number(m.planned_cost) - approved)}</b></span></div><details><summary>Linked expenses · ${expenses.length}</summary><div class="table-wrap"><table><thead><tr><th>Date</th><th>Description</th><th>Amount</th><th>Status / timing</th></tr></thead><tbody>${expenses.map((r) => `<tr><td>${date(r.expense_date)}</td><td>${esc(r.description)}</td><td>${money(r.amount)}</td><td>${badge(r.status)}<small>${date(r.expense_date) < date(m.start_date) ? 'Before stage start' : date(r.expense_date) > date(m.end_date) ? 'After stage target' : 'Within stage dates'}</small></td></tr>`).join('') || '<tr><td colspan="4">No linked expenses.</td></tr>'}</tbody></table></div></details>` : ''}${uiCan('view:labour') ? stageWorkerHistory(m) : ''}<details><summary>Linked daily reports · ${(data.daily_reports || []).filter((r) => r.project_id === id && r.milestone_id === m.id).length}</summary>${
+          return `<article class="milestone-card ${Number(m.displayProgress) >= 100 ? 'completed-stage-card' : ''}" id="milestone-${esc(m.id)}">${Number(m.displayProgress) >= 100 ? `<details class="completed-stage"><summary><span class="completed-stage-title">${esc(m.title)}<small>${date(m.start_date)} → ${date(m.end_date)}${m.actual_finish ? ' · Finished ' + date(m.actual_finish) : ''}</small></span><span class="badge Completed">100% completed</span><span class="completed-stage-hint">View details</span></summary><div class="completed-stage-body">` : ''}<div class="timeline-heading"><div><h3><button class="report-link" data-stage-open="${esc(m.id)}">${esc(m.title)}</button></h3><p>${date(m.start_date)} → ${date(m.end_date)} · ${m.target_working_days ? esc(m.target_working_days) + ' working days' : 'Target days not set'} · ${esc(stageCalendars[m.work_calendar || 'all'])}</p></div><div>${badge(status)} ${uiCan('manage:timeline') ? `<button class="linkbutton" data-milestone-edit="${m.id}">Update milestone</button>` : ''}</div></div><div class="milestone-track" aria-label="${esc(m.title)} stage completion"><div class="milestone-span" style="margin-left:${start}%;width:${width}%"><div style="width:${Number(m.displayProgress)}%"></div></div></div><div class="milestone-numbers"><b>${sharePercent(m.displayProgress)} complete</b><span>${expected(m).toFixed(0)}% expected today</span></div><p class="task-description">${esc(m.notes)}</p><div class="actions">${uiCan('manage:timeline') && !m.group ? `<button class="btn" data-stage-progress="${esc(m.id)}">Update completion</button>` : ''}${uiCan('manage:timeline') && !m.actual_start && Number(m.displayProgress) < 100 ? `<button class="btn" data-stage-start="${esc(m.id)}">Start stage</button>` : ''}${['comment:stages', 'manage:timeline', 'create:daily_reports', 'approve:daily_reports', 'create:tasks', 'comment:tasks'].some(uiCan) ? `<button class="btn secondary" data-stage-discuss="${esc(m.id)}">Stage discussion</button>` : ''}${uiCan('create:daily_reports') ? `<button class="btn secondary" data-stage-report="${esc(m.id)}">Create daily report</button>` : ''}</div>${timelineStagePackages(m, packageModel)}<p class="accounts-note">Original baseline: ${date(m.baseline_start || m.history?.[0]?.start_date || m.start_date)} → ${date(m.baseline_end || m.history?.[0]?.end_date || m.end_date)}<br>Actual: ${date(m.actual_start) || 'Not recorded'} → ${date(m.actual_finish) || 'Not finished'}<br>Predecessors: ${(m.dependencies || []).map((id) => esc(timelineData.find((stage) => stage.id === id)?.title || id)).join(', ') || 'Independent stage'}</p>${uiCan('view:expenses') ? `<div class="milestone-costs"><span>Planned cost <b>${money(m.planned_cost)}</b></span><span>Approved expenses <b>${money(approved)}</b></span><span>Pending expenses <b>${money(pending)}</b></span><span>Budget remaining <b>${money(Number(m.planned_cost) - approved)}</b></span></div><details><summary>Linked expenses · ${expenses.length}</summary><div class="table-wrap"><table><thead><tr><th>Date</th><th>Description</th><th>Amount</th><th>Status / timing</th></tr></thead><tbody>${expenses.map((r) => `<tr><td>${date(r.expense_date)}</td><td>${esc(r.description)}</td><td>${money(r.amount)}</td><td>${badge(r.status)}<small>${date(r.expense_date) < date(m.start_date) ? 'Before stage start' : date(r.expense_date) > date(m.end_date) ? 'After stage target' : 'Within stage dates'}</small></td></tr>`).join('') || '<tr><td colspan="4">No linked expenses.</td></tr>'}</tbody></table></div></details>` : ''}${uiCan('view:labour') ? stageWorkerHistory(m) : ''}<details><summary>Linked daily reports · ${(data.daily_reports || []).filter((r) => r.project_id === id && r.milestone_id === m.id).length}</summary>${
             (data.daily_reports || [])
               .filter((r) => r.project_id === id && r.milestone_id === m.id)
               .map(
@@ -4511,11 +4860,11 @@ function projectTimelineHtml(id) {
                   `<p><button class="report-link" data-project-report="${r.id}">${esc(r.activity)}</button><br>${date(r.report_date)} · ${formatQuantity(r.quantity)} ${esc(r.unit)} · ${esc(r.status)}</p>`,
               )
               .join('') || '<p>No daily reports linked to this stage.</p>'
-          }</details><details><summary>Milestone history · ${m.history.length} revisions</summary>${m.history.map((h) => `<p><b>${esc(h.action)} by ${esc(h.actor_name)}</b> · ${esc(h.actor_role)}<br><small>${new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kathmandu', dateStyle: 'medium', timeStyle: 'short' }).format(new Date(h.at))}</small><br>${date(h.start_date)} → ${date(h.end_date)} · ${esc(h.progress)}% · ${esc(h.title)}${h.note ? `<br>${esc(h.note)}` : ''}${h.blocker_reason ? `<br>Blocker: ${esc(h.blocker_reason)} · ${esc(h.blocker_owner)} · Resolve by ${date(h.blocker_due)}` : ''}${h.dependencies?.length ? `<br>Predecessors: ${h.dependencies.map((id) => esc(timelineData.find((stage) => stage.id === id)?.title || id)).join(', ')}` : ''}${h.actual_start || h.actual_finish ? `<br>Actual: ${date(h.actual_start) || 'Not started'} → ${date(h.actual_finish) || 'Not finished'}` : ''}</p>`).join('')}</details>${Number(m.progress) >= 100 ? '</div></details>' : ''}</article>`;
+          }</details><details><summary>Milestone history · ${m.history.length} revisions</summary>${m.history.map((h) => `<p><b>${esc(h.action)} by ${esc(h.actor_name)}</b> · ${esc(h.actor_role)}<br><small>${new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kathmandu', dateStyle: 'medium', timeStyle: 'short' }).format(new Date(h.at))}</small><br>${date(h.start_date)} → ${date(h.end_date)} · ${esc(h.progress)}% · ${esc(h.title)}${h.note ? `<br>${esc(h.note)}` : ''}${h.blocker_reason ? `<br>Blocker: ${esc(h.blocker_reason)} · ${esc(h.blocker_owner)} · Resolve by ${date(h.blocker_due)}` : ''}${h.dependencies?.length ? `<br>Predecessors: ${h.dependencies.map((id) => esc(timelineData.find((stage) => stage.id === id)?.title || id)).join(', ')}` : ''}${h.actual_start || h.actual_finish ? `<br>Actual: ${date(h.actual_start) || 'Not started'} → ${date(h.actual_finish) || 'Not finished'}` : ''}</p>`).join('')}</details>${Number(m.displayProgress) >= 100 ? '</div></details>' : ''}</article>`;
         })
         .join('') ||
-      '<div class="empty">No milestones yet. Add the stages of this project with their target dates.</div>'
-    }<p class="accounts-note">Milestone spending uses linked expense entries only. Bills and labour ledgers remain separate to avoid counting the same cost twice. Select a milestone when entering an expense in Finance. Spending may be entered before or after stage dates; timing is flagged rather than blocked.</p>`
+      '<div class="empty">Start by adding a main stage and its target dates. Then add work packages under that stage.</div>'
+    }${unassignedPackages.size ? `<details id="unattached-package-records"><summary>BOQ groups awaiting a timeline stage</summary>${workPackagesHtml(id, unassignedPackages)}</details>` : ''}<p class="accounts-note">Milestone spending uses linked expense entries only. Bills and labour ledgers remain separate to avoid counting the same cost twice. Select a milestone when entering an expense in Finance. Spending may be entered before or after stage dates; timing is flagged rather than blocked.</p>`
   );
 }
 function stageWorkerHistory(m) {
@@ -4535,7 +4884,24 @@ function stageWorkerHistory(m) {
   }</tbody></table></div></details>`;
 }
 function bindProjectTimeline(id) {
+  const unassigned = $('#unattached-package-records');
+  if (unassigned) {
+    const model = stagePackageModel(project(id), timelineData, workPackageData.packages);
+    bindWorkPackages(id, unassigned, new Set(model.unattachedPackages().map((pkg) => pkg.id)));
+  }
   let dragStartX = 0;
+  document.querySelectorAll('[data-stage-share-edit]').forEach((button) => {
+    button.onclick = () =>
+      editStageProjectShare(
+        timelineData.find(
+          (stage) => stage.id === button.dataset.stageShareEdit && stage.project_id === id,
+        ),
+      );
+  });
+  document.querySelectorAll('[data-stage-packages]').forEach((button) => {
+    button.onclick = () =>
+      openProjectWorkspace(id, 'Stage:' + button.dataset.stagePackages + ':Work packages');
+  });
   document.querySelectorAll('[data-gantt-stage]').forEach((bar) => {
     bar.addEventListener('dragstart', (event) => {
       dragStartX = event.clientX;
@@ -4618,27 +4984,47 @@ function proposeGanttReschedule(projectId, stageId, days) {
     }
   };
 }
-function editMilestone(projectId, id, packageId) {
+function editMilestone(projectId, id, packageId, parentStage) {
   const m = timelineData.find((m) => m.id === id),
     p = project(projectId),
     selectedPackage = m?.cost_code_id || packageId || '',
-    packages = workPackageData.packages.filter(
-      (w) =>
-        w.project_id === projectId &&
-        (w.active !== false || w.id === selectedPackage) &&
-        (!timelineData.some(
-          (stage) =>
-            stage.project_id === projectId && stage.cost_code_id === w.id && stage.id !== id,
-        ) ||
-          w.id === selectedPackage),
+    pkg = workPackageData.packages.find(
+      (item) => item.project_id === projectId && item.id === selectedPackage,
     );
+  const model = stagePackageModel(p, timelineData, workPackageData.packages);
+  const nested = parentStage || (m && model.parentStage(m));
+  const calendar =
+    m?.work_calendar || parentStage?.work_calendar || p.review_settings?.calendar || 'all';
+  const holidays = p.review_settings?.holidays || [];
+  const previous = m
+    ? null
+    : model.orderedStages().reduce((latest, stage) => {
+        const sameSequence = parentStage
+          ? pkg?.parent_code && model.packageFor(stage)?.parent_code === pkg.parent_code
+          : stage.depth === 0;
+        return sameSequence && date(stage.end_date) > date(latest?.end_date) ? stage : latest;
+      }, null);
+  const referenceDate = date(previous?.end_date || parentStage?.start_date);
+  const startDate = m
+    ? date(m.start_date)
+    : referenceDate
+      ? stageStartOnOrAfter(referenceDate, calendar, holidays)
+      : '';
+  const startHint = previous
+    ? `<small>Suggested from ${esc(previous.title)}’s planned finish on ${referenceDate}. You can change this date.</small>`
+    : parentStage
+      ? '<small>Suggested from the main stage’s planned start. You can change this date.</small>'
+      : '';
+  const shareField = nested
+    ? ''
+    : `<label class="field">Stage share of total project (%)<input name="project_share" type="number" min="0.001" max="100" step="0.001" value="${esc(m?.project_share ?? '')}" placeholder="e.g. 3"><small>Enter 3 if this stage covers 3% of the whole project. Its work packages divide 100% of that stage.</small></label>`;
   modal(
-    `<form id="milestone-form"><input type="hidden" name="weight" value="${esc(m?.weight || 1)}"><div class="modal-header"><h2>${m ? 'Update' : 'Add'} project milestone</h2><button type="button" data-close aria-label="Close">×</button></div><div class="form-grid"><label class="field wide">Work package<select name="cost_code_id"><option value="">General project stage / no package</option>${packages.map((w) => `<option value="${esc(w.id)}" ${w.id === selectedPackage ? 'selected' : ''}>${esc(w.code + ' · ' + w.name)}${w.active === false ? ' (inactive)' : ''}</option>`).join('')}</select><small>Link this stage to a project work package. Each work package has one timeline stage. Update the existing stage instead of adding it again.</small></label><label class="field wide">Stage / milestone name<input name="title" value="${esc(m?.title || packages.find((w) => w.id === selectedPackage)?.name || '')}" placeholder="e.g. Basement structure" required maxlength="2000"></label>${[['start_date', 'Stage start date', 'date', m?.start_date || ''], ['target_working_days', 'Target working days', 'number', m?.target_working_days || (m ? stageDayCount(m.start_date, m.end_date, m.work_calendar || 'all') : '')], ['progress', 'Physical completion (%)', 'number', m?.progress || 0], ...(uiCan('view:expenses') ? [['planned_cost', 'Planned stage cost (NPR)', 'number', m?.planned_cost || 0]] : [])].map(([key, label, type, value]) => `<label class="field">${label}<input name="${key}" type="${type}" value="${esc(dateFieldValue(type, value))}" ${type === 'date' ? ' ' : type === 'time' ? 'step="60"' : `min="${key === 'weight' ? 0.01 : key === 'target_working_days' ? 1 : 0}" ${key === 'progress' ? 'max="100"' : key === 'target_working_days' ? 'max="3660"' : ''} step="${key === 'target_working_days' ? 1 : 0.01}"`} ${type === 'time' ? '' : 'required'}></label>`).join('')}<label class="field">Working calendar<select name="work_calendar">${Object.entries(
+    `<form id="milestone-form"><input type="hidden" name="weight" value="${esc(m?.weight || 1)}"><div class="modal-header"><h2>${m ? 'Update project milestone' : parentStage ? 'Plan work package' : 'Add main stage'}</h2><button type="button" data-close aria-label="Close">×</button></div><div class="form-grid"><input type="hidden" name="cost_code_id" value="${esc(selectedPackage)}"><label class="field wide">Stage / milestone name<input name="title" value="${esc(m?.title || pkg?.name || '')}" placeholder="e.g. Basement structure" required maxlength="2000"></label>${shareField}${[['start_date', nested ? 'Work package start date' : 'Stage start date', 'date', startDate], ['target_working_days', 'Target working days', 'number', m?.target_working_days || (m ? stageDayCount(m.start_date, m.end_date, m.work_calendar || 'all') : '')], ['progress', 'Physical completion (%)', 'number', m?.progress || 0], ...(uiCan('view:expenses') ? [['planned_cost', 'Planned stage cost (NPR)', 'number', m?.planned_cost || 0]] : [])].map(([key, label, type, value]) => `<label class="field">${label}<input name="${key}" type="${type}" value="${esc(dateFieldValue(type, value))}" ${type === 'date' ? ' ' : type === 'time' ? 'step="60"' : `min="${key === 'weight' ? 0.01 : key === 'target_working_days' ? 1 : 0}" ${key === 'progress' ? 'max="100"' : key === 'target_working_days' ? 'max="3660"' : ''} step="${key === 'target_working_days' ? 1 : 0.01}"`} ${type === 'time' ? '' : 'required'}>${key === 'start_date' ? startHint : key === 'progress' ? `<small>How much of this ${nested ? 'work package' : 'stage'} is already complete.</small>` : ''}</label>`).join('')}<label class="field">Working calendar<select name="work_calendar">${Object.entries(
       stageCalendars,
     )
       .map(
         ([v, label]) =>
-          `<option value="${v}" ${(m?.work_calendar || project(projectId)?.review_settings?.calendar || 'all') === v ? 'selected' : ''}>${label}</option>`,
+          `<option value="${v}" ${calendar === v ? 'selected' : ''}>${label}</option>`,
       )
       .join(
         '',
@@ -4654,29 +5040,45 @@ function editMilestone(projectId, id, packageId) {
   );
   const stageForm = $('#milestone-form'),
     updateTarget = () => {
+      $('#milestone-error').textContent = '';
+      if (!stageForm.elements.start_date.value || !stageForm.elements.target_working_days.value) {
+        stageForm.elements.end_date.value = '';
+        return;
+      }
       try {
         stageForm.elements.end_date.value = stageFinish(
           stageForm.elements.start_date.value,
           stageForm.elements.target_working_days.value,
           stageForm.elements.work_calendar.value,
-          project(projectId)?.review_settings?.holidays,
+          holidays,
         );
-        $('#milestone-error').textContent = '';
       } catch (error) {
         stageForm.elements.end_date.value = '';
         $('#milestone-error').textContent = error.message;
       }
     };
-  ['start_date', 'target_working_days', 'work_calendar'].forEach((key) =>
-    stageForm.elements[key].addEventListener('input', updateTarget),
-  );
-  if (m) updateTarget();
+  let useSuggestedStart = Boolean(referenceDate);
+  stageForm.elements.start_date.addEventListener('input', () => {
+    useSuggestedStart = false;
+    updateTarget();
+  });
+  stageForm.elements.target_working_days.addEventListener('input', updateTarget);
+  stageForm.elements.work_calendar.addEventListener('input', () => {
+    if (useSuggestedStart)
+      stageForm.elements.start_date.value = stageStartOnOrAfter(
+        referenceDate,
+        stageForm.elements.work_calendar.value,
+        holidays,
+      );
+    updateTarget();
+  });
+  updateTarget();
   $('#milestone-cancel').onclick = close;
   $('#milestone-form').onsubmit = async (ev) => {
     ev.preventDefault();
     ev.submitter.disabled = true;
     try {
-      await api('timeline' + (id ? '/' + id : ''), id ? 'PATCH' : 'POST', {
+      const saved = await api('timeline' + (id ? '/' + id : ''), id ? 'PATCH' : 'POST', {
         ...Object.fromEntries(new FormData(ev.target)),
         dependencies: new FormData(ev.target).getAll('dependencies'),
         project_id: projectId,
@@ -4685,8 +5087,13 @@ function editMilestone(projectId, id, packageId) {
         end_time: '',
       });
       await refresh();
-      returnToStage(projectId);
-      toast('Milestone saved');
+      if (m && nested && Number(saved.progress) === 100) {
+        openProjectWorkspace(projectId, 'Stage:' + nested.id + ':Work packages');
+        toast(packageCompletionMessage(saved));
+      } else {
+        returnToStage(projectId);
+        toast('Milestone saved');
+      }
     } catch (err) {
       $('#milestone-error').textContent = err.message;
       ev.submitter.disabled = false;
@@ -4861,7 +5268,7 @@ function maintenanceApprovalView(tabs) {
   );
   const cards = rows.map((record) => {
     const machine = resourceData.equipment.find((item) => item.id === record.equipment_id);
-    return `<article class="card approval-review-card" data-record-id="${esc(record.id)}"><div class="approval-review-main"><div class="approval-review-title"><div><span class="approval-type">Maintenance budget request</span><h3>${esc(machine?.name || 'Equipment repair')}</h3><p>${esc(machine?.registration || 'No registration')} · ${esc(pname(record.project_id))}</p></div>${badge('Pending')}</div><div class="approval-review-facts"><div><small>Estimated cost</small><strong>${money(record.estimated_cost)}</strong></div><div><small>Urgency</small><strong>${esc(record.urgency || 'Normal')}</strong></div><div><small>Maintenance type</small><strong>${esc(record.maintenance_type || 'Repair')}</strong></div><div><small>Requested by</small><strong>${esc(record.requested_by_name)}</strong></div><div><small>Request date</small><strong>${date(record.request_date)}</strong></div></div><div class="approval-review-note"><small>Reported problem</small><p>${esc(record.issue)}</p></div></div><div class="approval-review-actions"><button class="btn" data-maintenance-review="${record.id}:Approved:${record.estimated_cost}">Approve budget</button>${record.requested_by === session.user.id ? '' : `<button class="btn secondary danger" data-maintenance-review="${record.id}:Rejected:0">Reject</button>`}</div></article>`;
+    return `<article class="card approval-review-card" data-record-id="${esc(record.id)}"><div class="approval-review-main"><div class="approval-review-title"><div><span class="approval-type">Maintenance budget request</span><h3>${esc(machine?.name || 'Equipment repair')}</h3><p>${esc(machine?.registration || 'No registration')} · ${esc(pname(record.project_id))}</p></div>${badge('Pending')}</div><div class="approval-review-facts"><div><small>Estimated cost</small><strong>${money(record.estimated_cost)}</strong></div><div><small>Urgency</small><strong>${esc(record.urgency || 'Normal')}</strong></div><div><small>Maintenance type</small><strong>${esc(record.maintenance_type || 'Repair')}</strong></div><div><small>Requested by</small><strong>${esc(record.requested_by_name)}</strong></div><div><small>Request date</small><strong>${date(record.request_date)}</strong></div></div><div class="approval-review-note"><small>Reported problem</small><p>${esc(record.issue)}</p></div></div><div class="approval-review-actions"><button class="btn" data-maintenance-review="${record.id}:Approved:${record.estimated_cost}">Approve budget</button>${!canReviewSubmission(session.user, record.requested_by) ? '' : `<button class="btn secondary danger" data-maintenance-review="${record.id}:Rejected:0">Reject</button>`}</div></article>`;
   });
   return `${heading('Maintenance approvals', 'Review the repair need, urgency and budget before work begins.')}<div class="tabbar">${tabs.map(([key, label]) => `<button data-tab="${key}" class="${tab === key ? 'active' : ''}">${label}</button>`).join('')}</div><section class="approval-focus"><div class="section-toolbar"><div><h2>${rows.length} maintenance request${rows.length === 1 ? '' : 's'} awaiting decision</h2><p class="sub">Approve only after checking the fault description and expected cost.</p></div>${filters()}</div><div class="approval-review-list">${cards.join('')}</div></section>`;
 }
@@ -4977,7 +5384,7 @@ workspaceContentObserver.observe(document.querySelector('#modal-root'), {
   subtree: true,
 });
 
-function expenseVerificationView(tabs) {
+function expenseVerificationView(tabs, approvalCount) {
   return (
     heading(
       'Verify completed expenses',
@@ -4993,7 +5400,9 @@ function expenseVerificationView(tabs) {
           (tab === key ? 'active' : '') +
           '">' +
           label +
-          '</button>',
+          ' <span>' +
+          approvalCount(key) +
+          '</span></button>',
       )
       .join('') +
     '</div>' +
@@ -5004,7 +5413,7 @@ function expenseVerificationView(tabs) {
       equipment: resourceData.equipment || [],
       projects: data.projects,
       can: uiCan,
-      userId: session.user.id,
+      user: session.user,
       mode: 'operations',
     })
   );
@@ -5140,114 +5549,93 @@ function attentionRequiredHtml(asItems = false) {
   );
 }
 
-function scheduleControlHtml(id) {
-  const stages = timelineData.filter((m) => m.project_id === id),
-    start = today(),
+function scheduleControlHtml(stages, model) {
+  const start = today(),
     horizon = new Date(start + 'T12:00:00Z');
   horizon.setUTCDate(horizon.getUTCDate() + 13);
-  const end = horizon.toISOString().slice(0, 10),
-    unfinished = stages.filter((m) => Number(m.progress) < 100),
-    blocked = unfinished.filter((m) => m.blocker_reason),
-    waiting = (m) =>
-      (m.dependencies || [])
-        .map((id) => stages.find((p) => p.id === id))
-        .filter((p) => p && Number(p.progress) < 100),
-    lookahead = unfinished
-      .filter((m) => date(m.start_date) <= end)
-      .sort((a, b) => date(a.end_date).localeCompare(date(b.end_date))),
-    delta = (m) =>
-      Math.round(
-        (Date.parse(date(m.end_date)) - Date.parse(date(m.baseline_end || m.end_date))) / 86400000,
-      );
-  return (
-    '<section class="project-section"><h3>Schedule control · two-week look-ahead</h3><p class="accounts-note">' +
-    start +
-    ' to ' +
-    end +
-    ' · Includes unfinished stages planned by this window and overdue carry-over. Finish-to-start dependencies gate progress; planned dates are not automatically moved.</p><div class="project-metrics"><div class="project-metric"><small>Stages to follow up</small><strong>' +
-    lookahead.length +
-    '</strong></div><div class="project-metric"><small>Open blockers</small><strong>' +
-    blocked.length +
-    '</strong></div><div class="project-metric"><small>Waiting for predecessors</small><strong>' +
-    unfinished.filter((m) => waiting(m).length).length +
-    '</strong></div></div><div class="table-wrap"><table><thead><tr><th>Stage / progress</th><th>Current plan</th><th>Original baseline / finish shift</th><th>Actual dates</th><th>Dependencies / readiness</th><th>Blocker / responsible person</th><th>Action</th></tr></thead><tbody>' +
-    lookahead
-      .map((m) => {
-        const deps = waiting(m),
-          overlap = (m.dependencies || [])
-            .map((id) => stages.find((p) => p.id === id))
-            .some((p) => p && date(m.start_date) < date(p.end_date));
-        return (
-          '<tr><td><button class="report-link" data-stage-open="' +
-          esc(m.id) +
-          '">' +
-          esc(m.title) +
-          '</button><br>' +
-          m.progress +
-          '%</td><td>' +
-          date(m.start_date) +
-          ' → ' +
-          date(m.end_date) +
-          '</td><td>' +
-          date(m.baseline_start || m.start_date) +
-          ' → ' +
-          date(m.baseline_end || m.end_date) +
-          '<br>' +
-          delta(m) +
-          ' days</td><td>' +
-          esc(date(m.actual_start) || 'Not started') +
-          ' → ' +
-          esc(date(m.actual_finish) || 'Not finished') +
-          '</td><td>' +
-          esc(
-            deps.length
+  const end = horizon.toISOString().slice(0, 10);
+  const byId = new Map(stages.map((stage) => [stage.id, stage]));
+  const predecessors = (stage) =>
+    (stage.dependencies || []).map((id) => byId.get(id)).filter(Boolean);
+  const waiting = (stage) => predecessors(stage).filter((p) => Number(p.progress) < 100);
+  const unfinished = stages.filter((stage) => stage.displayProgress < 100);
+  const blocked = unfinished.filter((stage) => stage.blocker_reason);
+  const lookahead = unfinished.filter((stage) => date(stage.start_date) <= end);
+  const visibleIds = new Set();
+  for (const stage of lookahead) {
+    for (let row = stage; row && !visibleIds.has(row.id); row = model.parentStage(row))
+      visibleIds.add(row.id);
+  }
+  return `<section class="project-section schedule-lookahead"><h3>Schedule control · two-week look-ahead</h3>
+    <p class="accounts-note">${start} to ${end} · Includes upcoming unfinished work and overdue carry-over.</p>
+    <p class="accounts-note">A main stage has a share of the whole project. Its work packages divide 100% of that stage. Completion shows how much work is done.</p>
+    <div class="project-metrics">
+      <div class="project-metric"><small>Items to follow up</small><strong>${lookahead.length}</strong></div>
+      <div class="project-metric"><small>Open blockers</small><strong>${blocked.length}</strong></div>
+      <div class="project-metric"><small>Waiting for predecessors</small><strong>${unfinished.filter((stage) => waiting(stage).length).length}</strong></div>
+    </div>
+    <div class="table-wrap"><table class="schedule-hierarchy-table"><thead><tr><th>Stage or work package</th><th>Current plan</th><th>Original baseline / finish shift</th><th>Actual dates</th><th>Dependencies / readiness</th><th>Blocker / responsible person</th><th>Action</th></tr></thead><tbody>
+      ${
+        stages
+          .filter((stage) => visibleIds.has(stage.id))
+          .map((stage) => {
+            const parent = model.parentStage(stage);
+            const packageProgress = model.progressFor(stage);
+            const deps = waiting(stage);
+            const overlap = predecessors(stage).some(
+              (p) => date(stage.start_date) < date(p.end_date),
+            );
+            const shift = Math.round(
+              (Date.parse(date(stage.end_date)) -
+                Date.parse(date(stage.baseline_end || stage.end_date))) /
+                86400000,
+            );
+            const status = deps.length
               ? 'Waiting: ' + deps.map((p) => p.title).join(', ')
-              : m.blocker_reason
+              : stage.blocker_reason
                 ? 'Blocked'
-                : Number(m.progress) > 0
-                  ? 'In progress'
-                  : 'Ready',
-          ) +
-          (overlap
-            ? '<br><small>Review plan: predecessor finishes after planned start.</small>'
-            : '') +
-          '</td><td>' +
-          esc(m.blocker_reason || 'None') +
-          (m.blocker_reason
-            ? '<br>' +
-              esc(m.blocker_owner) +
-              ' · Due ' +
-              date(m.blocker_due) +
-              (date(m.blocker_due) < start ? ' · OVERDUE' : '')
-            : '') +
-          '</td><td><button class="linkbutton" data-stage-open="' +
-          esc(m.id) +
-          '">Open stage →</button></td></tr>'
-        );
-      })
-      .join('') +
-    (lookahead.length
-      ? ''
-      : '<tr><td colspan="7" class="empty">No unfinished stages due in this window.</td></tr>') +
-    '</tbody></table></div><details><summary>All project blockers · ' +
-    blocked.length +
-    '</summary>' +
-    blocked
+                : stage.displayProgress >= 100
+                  ? 'Completed'
+                  : stage.displayProgress > 0 || stage.actual_start
+                    ? 'In progress'
+                    : 'Ready';
+            const share = parent
+              ? packageProgress?.weight == null
+                ? 'Package share unassigned'
+                : sharePercent(packageProgress.weight) +
+                  (stage.depth === 1 &&
+                  model.packageFor(stage)?.parent_code === model.packageFor(parent)?.code
+                    ? ' of this stage'
+                    : ' of its parent package')
+              : stage.project_share == null
+                ? 'Project share unassigned'
+                : sharePercent(stage.project_share) + ' of the whole project';
+            return `<tr class="${parent ? 'schedule-child-row' : 'schedule-main-row'}">
+          <td class="schedule-item" style="--schedule-depth:${Math.min(stage.depth, 3)}">
+            <small class="schedule-item-type">${parent ? 'Work package' : 'Main stage'}</small>
+            <button type="button" class="report-link" data-stage-open="${esc(stage.id)}">${esc(stage.title)}</button>
+            ${parent ? `<small>Under ${esc(parent.title)}</small>` : ''}
+            <small class="schedule-scope">${share}</small>
+            <small>${sharePercent(stage.displayProgress)} ${parent ? 'package' : 'stage'} complete</small>
+          </td>
+          <td>${date(stage.start_date)} → ${date(stage.end_date)}</td>
+          <td>${date(stage.baseline_start || stage.start_date)} → ${date(stage.baseline_end || stage.end_date)}<br>${shift} days</td>
+          <td>${date(stage.actual_start) || 'Not started'} → ${date(stage.actual_finish) || 'Not finished'}</td>
+          <td>${esc(status)}${overlap ? '<small>Review plan: predecessor finishes after planned start.</small>' : ''}</td>
+          <td>${esc(stage.blocker_reason || 'None')}${stage.blocker_reason ? `<br>${esc(stage.blocker_owner)} · Due ${date(stage.blocker_due)}${date(stage.blocker_due) < start ? ' · OVERDUE' : ''}` : ''}</td>
+          <td><button type="button" class="linkbutton" data-stage-open="${esc(stage.id)}">Open ${parent ? 'package' : 'stage'} →</button></td>
+        </tr>`;
+          })
+          .join('') ||
+        '<tr><td colspan="7" class="empty">No unfinished work due in this window.</td></tr>'
+      }
+    </tbody></table></div>
+    <details><summary>All project blockers · ${blocked.length}</summary>${blocked
       .map(
-        (m) =>
-          '<p><b>' +
-          esc(m.title) +
-          '</b><br>' +
-          esc(m.blocker_reason) +
-          '<br>' +
-          esc(m.blocker_owner) +
-          ' · Due ' +
-          date(m.blocker_due) +
-          '</p>',
+        (stage) =>
+          `<p><b>${esc(stage.title)}</b><br>${esc(stage.blocker_reason)}<br>${esc(stage.blocker_owner)} · Due ${date(stage.blocker_due)}</p>`,
       )
-      .join('') +
-    '</details></section>'
-  );
+      .join('')}</details></section>`;
 }
 
 function openQualityPanel(projectId = '') {
@@ -5300,49 +5688,23 @@ async function openStageDiscussion(id) {
   const m = timelineData.find((m) => m.id === id);
   if (m) openProjectWorkspace(m.project_id, 'Stage:' + id + ':Discussion');
 }
-async function createStageReport(id) {
-  const m = timelineData.find((m) => m.id === id);
-  if (!m) return;
+async function openDailySiteReport(entry) {
   try {
-    const discussion = await api('timeline/' + id + '/messages');
-    create('daily_reports');
-    const f = $('#record-form');
-    f.elements.project_id.value = m.project_id;
-    f.elements.project_id.dispatchEvent(new Event('change'));
-    f.elements.milestone_id.value = m.id;
-    f.elements.activity.value = m.title;
-    const recent = discussion.messages
-      .filter(
-        (v) =>
-          new Date(new Date(v.created_at).getTime() + 20700000).toISOString().slice(0, 10) ===
-          today(),
-      )
-      .slice(-10);
-    f.elements.notes.value = (
-      'Stage: ' +
-      m.title +
-      '\nRecorded stage progress: ' +
-      m.progress +
-      '%\nStage schedule: ' +
-      date(m.start_date) +
-      ' ' +
-      (m.start_time || '') +
-      ' to ' +
-      date(m.end_date) +
-      ' ' +
-      (m.end_time || '') +
-      ' (Nepal)\n' +
-      (recent.length
-        ? 'Today’s discussion (review before submission):\n' +
-          recent.map((v) => v.actor_name + ': ' + v.message).join('\n')
-        : 'Enter today’s actual completed work, issues and site notes.')
-    ).slice(0, 2000);
-    toast(
-      'Report draft ready. Review actual work, workforce, weather and evidence before submitting.',
-    );
+    close();
+    siteReportEntry = entry;
+    await searchNavigate('Site report builder');
   } catch (error) {
+    siteReportEntry = undefined;
     toast(error.message);
   }
+}
+function createStageReport(id) {
+  const stage = timelineData.find((row) => row.id === id);
+  if (stage)
+    return openDailySiteReport({
+      projectId: stage.project_id,
+      stage: { id: stage.id, title: stage.title },
+    });
 }
 const materialNotificationSections = {
   stock: 'stock',
@@ -5363,6 +5725,9 @@ const notificationDetailButtons = {
   sourcing_award: 'data-sourcing-history',
   client_certificate: 'data-open-ipc',
   equipment: 'data-equipment-detail',
+  'insurance-claim': 'data-claim-open',
+  'site-report-verification': 'data-site-report',
+  'site-report-approval': 'data-site-report',
   safety: 'data-safety-id',
   quality: 'data-quality-id',
   'lab-test': 'data-lab-id',
@@ -5442,9 +5807,23 @@ async function openNotification(item) {
 }
 function projectStageSummaryHtml(id) {
   const stages = timelineData.filter((m) => m.project_id === id),
+    model = stagePackageModel(project(id), stages, workPackageData.packages),
+    summaryStages = model.orderedStages(),
     asOf = today(),
-    unfinished = stages.filter((m) => Number(m.progress) < 100),
-    started = (m) => Number(m.progress) > 0 || (!!m.actual_start && date(m.actual_start) <= asOf),
+    runningPackages = (stage) => {
+      const group = model.packageFor(stage);
+      return group
+        ? model
+            .descendants(group)
+            .filter(
+              ({ pkg, stage: child }) =>
+                pkg.active !== false && child && workStageRunning(child, asOf),
+            )
+        : [];
+    },
+    unfinished = summaryStages.filter((m) => m.depth === 0 && Number(m.displayProgress) < 100),
+    started = (m) =>
+      Number(m.displayProgress) > 0 || workStageRunning(m, asOf) || runningPackages(m).length > 0,
     current = unfinished
       .filter(started)
       .sort((a, b) => date(a.end_date).localeCompare(date(b.end_date))),
@@ -5462,7 +5841,7 @@ function projectStageSummaryHtml(id) {
       waiting = (m.dependencies || [])
         .map((key) => stages.find((s) => s.id === key))
         .filter((s) => !s || Number(s.progress) < 100),
-      progress = Math.max(0, Math.min(100, Number(m.progress) || 0)),
+      progress = Math.max(0, Math.min(100, Number(m.displayProgress) || 0)),
       status = m.blocker_reason
         ? 'Blocked'
         : waiting.length
@@ -5476,36 +5855,55 @@ function projectStageSummaryHtml(id) {
             : date(m.end_date) < asOf
               ? 'Target finish overdue'
               : 'In progress';
-    return `<article class="stage-summary-item"><div class="stage-summary-row"><strong>${esc(m.title)}</strong><span class="badge">${esc(status)}</span></div>${pkg ? `<small>${esc(pkg.code)} · ${esc(pkg.name)}</small>` : ''}<div class="stage-summary-progress"><progress value="${progress}" max="100" aria-label="${esc(m.title)} completion">${progress}%</progress><b>${progress}%</b></div><p>${isNext ? 'Planned start' : 'Started / planned start'}: <b>${date(isNext ? m.start_date : m.actual_start || m.start_date)}</b><br>Stage target finish: <b>${date(m.end_date)}</b>${m.target_working_days ? ' · ' + esc(m.target_working_days) + ' working days' : ''}</p>${waiting.length ? `<p class="stage-summary-warning">Waiting for: ${waiting.map((s) => esc(s?.title || 'Unresolved predecessor')).join(', ')}</p>` : ''}${m.blocker_reason ? `<p class="stage-summary-warning">${esc(m.blocker_reason)}${m.blocker_owner ? ' · ' + esc(m.blocker_owner) : ''}</p>` : ''}<button type="button" class="linkbutton" data-overview-stage="${esc(m.id)}">View stage →</button></article>`;
+    const packages = runningPackages(m);
+    return `<article class="stage-summary-item"><div class="stage-summary-row"><strong>${esc(m.title)}</strong><span class="badge">${esc(status)}</span></div>${pkg ? `<small>${esc(pkg.code)} · ${esc(pkg.name)}</small>` : ''}<div class="stage-summary-progress"><progress value="${progress}" max="100" aria-label="${esc(m.title)} completion">${progress}%</progress><b>${Number(progress.toFixed(1))}%</b></div><p>${isNext ? 'Planned start' : 'Started / planned start'}: <b>${date(isNext ? m.start_date : m.actual_start || m.start_date)}</b><br>Stage target finish: <b>${date(m.end_date)}</b>${m.target_working_days ? ' · ' + esc(m.target_working_days) + ' working days' : ''}</p>${waiting.length ? `<p class="stage-summary-warning">Waiting for: ${waiting.map((s) => esc(s?.title || 'Unresolved predecessor')).join(', ')}</p>` : ''}${m.blocker_reason ? `<p class="stage-summary-warning">${esc(m.blocker_reason)}${m.blocker_owner ? ' · ' + esc(m.blocker_owner) : ''}</p>` : ''}${packages.length ? `<p><strong>Running work packages</strong></p><ul>${packages.map(({ pkg, stage }) => `<li><button type="button" class="report-link" data-overview-stage="${esc(stage.id)}">${esc(pkg.name)}</button></li>`).join('')}</ul>` : ''}<button type="button" class="linkbutton" data-overview-stage="${esc(m.id)}">View stage →</button></article>`;
   };
-  return `<section class="stage-summary"><div class="stage-summary-heading"><div><h3>Stage progress & next work</h3><p>Current recorded stage updates and planned starts · ${asOf}</p></div></div><div class="stage-summary-grid"><section class="card"><div class="card-head"><h3>Currently working · ${current.length}</h3></div><div class="stage-summary-scroll">${current.map((m) => card(m, false)).join('') || '<p class="stage-summary-empty">' + (stages.length ? 'No unfinished stage is marked as started. Update its progress or actual start in Timeline.' : 'No stages planned yet. Add work-package stages in Timeline.') + '</p>'}</div></section><section class="card"><div class="card-head"><h3>Next planned stage${next.length > 1 ? 's' : ''}</h3></div><div class="stage-summary-scroll">${next.map((m) => card(m, true)).join('') || '<p class="stage-summary-empty">' + (!stages.length ? 'No stages planned yet.' : unfinished.length ? 'No further unstarted stage is scheduled.' : 'All recorded stages are complete.') + '</p>'}</div></section></div><p class="accounts-note">Stage progress comes from milestone updates. Planned starts may change when earlier work or blockers remain unresolved; these are not automatically rescheduled.</p></section>`;
+  return `<section class="stage-summary"><div class="stage-summary-heading"><div><h3>Stage progress & next work</h3><p>Current recorded stage updates and planned starts · ${asOf}</p></div></div><div class="stage-summary-grid"><section class="card"><div class="card-head"><h3>Currently working · ${current.length}</h3></div><div class="stage-summary-scroll">${current.map((m) => card(m, false)).join('') || '<p class="stage-summary-empty">' + (stages.length ? 'No unfinished stage is marked as started. Update its progress or actual start in Timeline.' : 'No stages planned yet. Add work-package stages in Timeline.') + '</p>'}</div></section><section class="card"><div class="card-head"><h3>Next planned stage${next.length > 1 ? 's' : ''}</h3></div><div class="stage-summary-scroll">${next.map((m) => card(m, true)).join('') || '<p class="stage-summary-empty">' + (!stages.length ? 'No stages planned yet.' : unfinished.length ? 'No further unstarted stage is scheduled.' : 'All recorded stages are complete.') + '</p>'}</div></section></div><p class="accounts-note">Stage groups use the weighted completion of their work packages. Other stages use recorded milestone completion.</p></section>`;
+}
+function packageCompletionMessage(saved) {
+  const next = saved.next_work_package;
+  return next
+    ? 'Work package completed. ' +
+        (next.started ? 'Started ' : 'Next planned package is ') +
+        next.title
+    : 'Work package completed';
 }
 function updateStageCompletion(id) {
   const m = timelineData.find((stage) => stage.id === id);
   if (!m) return;
+  const parent = stagePackageModel(
+    project(m.project_id),
+    timelineData,
+    workPackageData.packages,
+  ).parentStage(m);
   modal(
-    `<form id="stage-progress-form"><div class="modal-header"><h2>Update completion · ${esc(m.title)}</h2><button type="button" data-close aria-label="Close">×</button></div><div class="form-grid"><label class="field wide">Stage completion (%)<input name="progress" type="number" min="0" max="100" step="0.01" value="${esc(m.progress)}" required></label><label class="field wide">Progress note (optional)<textarea name="note" maxlength="1000" rows="3"></textarea></label><p class="accounts-note wide">Enter measured completion from 0 to 100. Project progress recalculates from package shares. Your name, date and changes are recorded. Completing a stage records its actual finish date.</p></div><p class="form-error" id="stage-progress-error" role="alert"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn">Save completion</button></div></form>`,
+    `<form id="stage-progress-form"><div class="modal-header"><h2>Update completion · ${esc(m.title)}</h2><button type="button" data-close aria-label="Close">×</button></div><div class="form-grid"><label class="field wide">Stage completion (%)<input name="progress" type="number" min="0" max="100" step="0.01" value="${esc(m.progress)}" required></label><label class="field wide">Progress note (optional)<textarea name="note" maxlength="1000" rows="3"></textarea></label><p class="accounts-note wide">Enter measured completion from 0 to 100. Project progress recalculates from package shares. Your name, date and changes are recorded. ${parent ? 'At 100% this package is completed. If no other package is running, the next unblocked package due to start can start automatically.' : 'Completing a stage records its actual finish date.'}</p></div><p class="form-error" id="stage-progress-error" role="alert"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn">Save completion</button></div></form>`,
   );
   $('#stage-progress-form').onsubmit = async (event) => {
     event.preventDefault();
     event.submitter.disabled = true;
     try {
-      await api('timeline/' + id, 'PATCH', {
+      const saved = await api('timeline/' + id, 'PATCH', {
         ...Object.fromEntries(new FormData(event.target)),
         action: 'progress',
         version: m.version,
       });
       close();
       await refresh();
-      returnToStage(m.project_id);
-      toast('Stage completion updated');
+      if (parent && Number(saved.progress) === 100) {
+        openProjectWorkspace(m.project_id, 'Stage:' + parent.id + ':Work packages');
+        toast(packageCompletionMessage(saved));
+      } else {
+        returnToStage(m.project_id);
+        toast('Stage completion updated');
+      }
     } catch (error) {
       $('#stage-progress-error').textContent = error.message;
       event.submitter.disabled = false;
     }
   };
 }
-function startTimelineStage(id) {
+function startTimelineStage(id, section = 'Timeline') {
   const m = timelineData.find((m) => m.id === id);
   if (!m) return;
   const waiting = (m.dependencies || [])
@@ -5525,7 +5923,7 @@ function startTimelineStage(id) {
       });
       close();
       await refresh();
-      openProjectWorkspace(m.project_id, 'Timeline');
+      openProjectWorkspace(m.project_id, section);
       toast('Stage started. Update completion as work progresses.');
     } catch (error) {
       $('#start-stage-error').textContent = error.message;
@@ -5533,20 +5931,11 @@ function startTimelineStage(id) {
     }
   };
 }
-function packageProgressSummary(projectId, pkg) {
-  const summary = data.projects?.find((p) => p.id === projectId)?.work_package_progress,
-    entry = summary?.packages.find((p) => p.id === pkg.id);
-  if (!entry) return '';
-  return `<div class="project-metrics"><div class="project-metric"><small>${pkg.parent_code ? 'Share within parent' : 'Share of project'}</small><strong>${entry.weight.toFixed(2)}%</strong><span>${entry.automatic ? 'Automatic equal share' : 'Manual share'}</span></div><div class="project-metric"><small>${entry.is_group ? 'Children rolled-up completion' : 'Stage completion'}</small><strong>${entry.progress.toFixed(2)}%</strong><span>${entry.stage_count > 1 ? 'Duplicate stages: lowest completion used' : entry.is_group ? 'Calculated from child packages' : entry.stage_count ? 'From linked timeline stage' : 'No linked stage yet · 0% complete'}</span></div><div class="project-metric"><small>Project contribution</small><strong>${entry.contribution.toFixed(2)}%</strong><span>${entry.project_share.toFixed(2)}% project share × completion</span></div></div>${uiCan('manage:boq') ? `<button class="linkbutton" data-package-weight="${esc(pkg.id)}">Set share / use automatic</button>` : ''}${summary.warnings
-    .filter((w) => w.includes(pkg.code) || !w.startsWith('Duplicate stages'))
-    .map((w) => `<p class="summary-note">${esc(w)}</p>`)
-    .join('')}`;
-}
-function editPackageWeight(projectId, id) {
+function editPackageWeight(projectId, id, section) {
   const p = workPackageData.packages.find((p) => p.id === id && p.project_id === projectId);
   if (!p) return;
   modal(
-    `<form id="package-weight-form"><div class="modal-header"><h2>Package share · ${esc(p.code)}</h2><button type="button" data-close>×</button></div><div class="form-grid"><p class="accounts-note wide">Leave blank for an automatic equal share of the remaining percentage. Four automatic packages share 25% each. With one manual share of 40%, three automatic packages share 20% each. Child-package shares apply within their parent.</p><label class="field">Manual share (%) — optional<input name="progress_weight" type="number" min="0.001" max="100" step="0.001" value="${esc(p.progress_weight ?? '')}" placeholder="Automatic"></label><p class="accounts-note wide">This controls the package’s importance, not completed work. Update actual completion in its timeline stage. Adding packages or changing shares recalculates the project percentage.</p></div><p class="form-error" role="alert"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn">Save share</button></div></form>`,
+    `<form id="package-weight-form"><div class="modal-header"><h2>Package share · ${esc(p.code)}</h2><button type="button" data-close>×</button></div><div class="form-grid"><p class="accounts-note wide">Leave blank for an automatic equal share of the remaining percentage. Four automatic packages share 25% each. With one manual share of 40%, three automatic packages share 20% each. Child-package shares apply within their parent.</p><label class="field">${p.parent_code ? 'Share within parent (%)' : 'Manual share (%)'} — optional<input name="progress_weight" type="number" min="0.001" max="100" step="0.001" value="${esc(p.progress_weight ?? '')}" placeholder="Automatic"></label><p class="accounts-note wide">This controls the package’s importance, not completed work. Update actual completion in its timeline stage. Adding packages or changing shares recalculates the project percentage.</p></div><p class="form-error" role="alert"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn">Save share</button></div></form>`,
   );
   $('#package-weight-form').onsubmit = async (event) => {
     event.preventDefault();
@@ -5558,7 +5947,7 @@ function editPackageWeight(projectId, id) {
       });
       close();
       await refresh();
-      openProjectWorkspace(projectId, 'Work packages');
+      openProjectWorkspace(projectId, section);
       toast('Project progress recalculated');
     } catch (error) {
       event.target.querySelector('.form-error').textContent = error.message;
@@ -5582,6 +5971,8 @@ function createStageExpense(id) {
   const form = $('#record-form');
   form.elements.project_id.value = m.project_id;
   form.elements.project_id.dispatchEvent(new Event('change'));
+  if (![...form.elements.milestone_id.options].some((option) => option.value === id))
+    form.elements.milestone_id.add(new Option(m.title, id));
   form.elements.milestone_id.value = id;
   form.elements.description.value = m.title + ' · ';
 }

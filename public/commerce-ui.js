@@ -1,10 +1,11 @@
+import { canReviewSubmission } from './review-access.js';
 import {
   expenseFundingLabel,
   expensePaymentAction,
   expensePaymentStatus,
   openExpensePayment,
 } from './expense-funding-ui.js';
-import { expenseReviewPanel, bindExpenseReview } from './expense-review-ui.js?v=2';
+import { expenseReviewPanel, bindExpenseReview } from './expense-review-ui.js?v=verified-expense1';
 import { addPartyLookup, bindPartyPickers, partyPicker } from './party-picker.js';
 import { formatAmount, formatNpr as money, formatQuantity } from './ui-utils.js';
 const e = (v) =>
@@ -14,57 +15,93 @@ const e = (v) =>
   );
 const date = (v) => String(v || '').slice(0, 10),
   today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kathmandu' });
+const validAccountDate = (value) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
+const validSavedDateRange = (range) =>
+  Array.isArray(range) &&
+  range.length === 2 &&
+  range.every((day) => day === '' || validAccountDate(day));
 let section = 'Overview',
   customerSelection = '',
   projectFilter = '',
   partyFilter = '',
   query = '',
+  filtersOpen = false,
+  accountsLayout = 'rows',
+  accountFrom = '',
+  accountTo = '',
+  accountDatePreset = '',
+  paymentView = 'all',
+  savedAccountsViews = [],
+  purchaseDueWindow = '',
   taxFrom = today().slice(0, 8) + '01',
   taxTo = today(),
   ledgerFrom = today().slice(0, 5) + '01-01',
   ledgerTo = today(),
   ledgerAccount = '',
+  financialYear = null,
   bankFilter = '',
   bankSelection = '',
   navigationOwner,
   pendingSection = false,
   context,
   receiptPoll;
-const tabs = [
-  'Overview',
-  'Bank accounts',
-  'Day-to-day expenses',
-  'Received POs',
-  'Site receipts',
-  'Parties',
-  'Suppliers',
-  'Customers',
-  'Purchases',
-  'Sales',
-  'Payments',
-  'Fuel expenses',
-  'Maintenance expenses',
-  'Party ledger',
-  'Tax & statutory reports',
-  'Chart of accounts',
-  'Journal vouchers',
-  'General ledger',
-  'Trial balance',
-  'Financial statements',
-  'Accounting periods',
-  'TDS register',
-  'Treasury & Trade Finance',
-  'Bank reconciliation',
-  'Fixed assets',
-  'Credit & debit notes',
-  'Cash & bank book',
-  'Cash flow',
-];
+const sectionGroups = {
+  Transactions: [
+    'Purchases',
+    'Sales',
+    'Payments',
+    'Day-to-day expenses',
+    'Received POs',
+    'Site receipts',
+    'Fuel expenses',
+    'Maintenance expenses',
+    'Credit & debit notes',
+  ],
+  Contacts: ['Suppliers', 'Customers', 'Parties', 'Party ledger'],
+  Banking: ['Bank accounts', 'Bank reconciliation', 'Cash & bank book', 'Treasury & Trade Finance'],
+  Reports: [
+    'Trial balance',
+    'Financial statements',
+    'Cash flow',
+    'Tax & statutory reports',
+    'TDS register',
+  ],
+  Accounting: [
+    'Chart of accounts',
+    'Journal vouchers',
+    'General ledger',
+    'Accounting periods',
+    'Financial year',
+    'Fixed assets',
+  ],
+};
+const tabs = ['Overview', ...Object.values(sectionGroups).flat()];
+const paymentViews = {
+  all: 'All payments and receipts',
+  'posted-outgoing': 'Posted outgoing payments',
+  receipts: 'Posted customer receipts',
+  'supplier-advances': 'Unused supplier advances',
+};
+const datedSections = ['Overview', 'Payments', 'Purchases', 'Sales', 'Suppliers', 'Parties'];
+const sectionCreateActions = {
+  Parties: ['Party', 'party', 'manage:parties'],
+  Purchases: ['Purchase bill', 'purchase', 'create:bills'],
+  Sales: ['Sales bill', 'sale', 'create:bills'],
+  Payments: ['Payment / receipt', 'payment', 'create:payments'],
+};
+const purchaseDueWindows = {
+  overdue: { label: 'Overdue' },
+  week: { label: 'Due within 7 days', days: 7 },
+  month: { label: 'Due within 30 days', days: 30 },
+};
 export function selectAccountSection(nextSection, projectId) {
   if (tabs.includes(nextSection)) {
+    if (section !== nextSection) filtersOpen = false;
     section = nextSection;
     customerSelection = '';
     bankSelection = '';
+    paymentView = 'all';
+    purchaseDueWindow = '';
     pendingSection = true;
   }
   if (projectId !== undefined) {
@@ -77,16 +114,41 @@ function rememberAccountsView(user, records) {
   if (!user?.id) return;
   const key = 'nirman-accounts-view:' + user.id;
   if (navigationOwner !== user.id) {
+    filtersOpen = false;
+    financialYear = null;
+    let saved;
+    try {
+      saved = JSON.parse(localStorage.getItem(key) || 'null');
+    } catch {
+      saved = null;
+    }
+    savedAccountsViews = readSavedAccountsViews(user.id);
+    accountsLayout = ['rows', 'cards'].includes(saved?.layout)
+      ? saved.layout
+      : globalThis.matchMedia?.('(max-width: 750px)').matches
+        ? 'cards'
+        : 'rows';
+    accountFrom = validAccountDate(saved?.from) ? saved.from : '';
+    accountTo = validAccountDate(saved?.to) ? saved.to : '';
+    accountDatePreset = saved?.datePreset === 'this-month' ? 'this-month' : '';
+    if (accountDatePreset) [accountFrom, accountTo] = currentMonthDates();
+    if (accountFrom && accountTo && accountFrom > accountTo) accountFrom = accountTo = '';
     if (!pendingSection) {
-      let saved;
-      try {
-        saved = JSON.parse(localStorage.getItem(key) || 'null');
-      } catch {
-        saved = null;
-      }
       section = tabs.includes(saved?.section) ? saved.section : 'Overview';
       bankSelection = section === 'Bank accounts' ? saved?.bankId || '' : '';
       customerSelection = section === 'Customers' ? saved?.customerId || '' : '';
+      paymentView =
+        section === 'Payments'
+          ? Object.hasOwn(paymentViews, saved?.paymentView)
+            ? saved.paymentView
+            : saved?.postedOutgoingOnly === true
+              ? 'posted-outgoing'
+              : 'all'
+          : 'all';
+      purchaseDueWindow =
+        section === 'Purchases' && Object.hasOwn(purchaseDueWindows, saved?.purchaseDueWindow)
+          ? saved.purchaseDueWindow
+          : '';
       projectFilter = '';
       partyFilter = '';
       query = '';
@@ -106,23 +168,105 @@ function rememberAccountsView(user, records) {
       key,
       JSON.stringify({
         section,
+        layout: accountsLayout,
         bankId: bankSelection,
         customerId: customerSelection,
+        from: accountFrom,
+        to: accountTo,
+        datePreset: accountDatePreset,
+        paymentView: section === 'Payments' ? paymentView : 'all',
+        purchaseDueWindow: section === 'Purchases' ? purchaseDueWindow : '',
       }),
     );
   } catch {
     // The Accounts workspace also works when browser storage is unavailable.
   }
 }
+function readSavedAccountsViews(userId) {
+  try {
+    const views = JSON.parse(localStorage.getItem('nirman-accounts-saved-views:' + userId) || '[]');
+    return Array.isArray(views)
+      ? views.filter((view) => typeof view?.name === 'string' && tabs.includes(view.section))
+      : [];
+  } catch {
+    return [];
+  }
+}
+function saveAccountsViews(views) {
+  try {
+    localStorage.setItem('nirman-accounts-saved-views:' + context.user.id, JSON.stringify(views));
+    savedAccountsViews = views;
+    return true;
+  } catch {
+    context.toast('This browser could not save Accounts views.');
+    return false;
+  }
+}
+function currentMonthDates() {
+  const day = today();
+  return [day.slice(0, 8) + '01', day];
+}
+function openSavedAccountsView(view) {
+  if (
+    (view.projectId && !context.projects.some((row) => row.id === view.projectId)) ||
+    [view.partyId, view.customerId].some(
+      (id) => id && !context.records.parties.some((row) => row.id === id),
+    ) ||
+    [view.bankId, view.bankFilter].some(
+      (id) => id && !(context.records.bank_accounts || []).some((row) => row.id === id),
+    )
+  ) {
+    context.toast('A project, party, or bank account in this view is no longer available.');
+    return false;
+  }
+  selectAccountSection(view.section, view.projectId || '');
+  filtersOpen = false;
+  partyFilter = view.partyId || '';
+  query = typeof view.query === 'string' ? view.query : '';
+  accountsLayout = view.layout === 'cards' ? 'cards' : 'rows';
+  bankSelection = view.bankId || '';
+  customerSelection = view.customerId || '';
+  if (datedSections.includes(section)) {
+    accountDatePreset = view.datePreset === 'this-month' ? 'this-month' : '';
+    [accountFrom, accountTo] = accountDatePreset
+      ? currentMonthDates()
+      : [view.from, view.to].map((value) => (validAccountDate(value) ? value : ''));
+  }
+  if (section === 'Payments' && Object.hasOwn(paymentViews, view.paymentView))
+    paymentView = view.paymentView;
+  if (section === 'Purchases' && Object.hasOwn(purchaseDueWindows, view.purchaseDueWindow))
+    purchaseDueWindow = view.purchaseDueWindow;
+  if (validSavedDateRange(view.taxDates)) [taxFrom, taxTo] = view.taxDates;
+  if (validSavedDateRange(view.ledgerDates)) {
+    [ledgerFrom, ledgerTo] = view.ledgerDates;
+    ledgerAccount = (context.records.ledger_accounts || []).some(
+      (row) => row.id === view.ledgerAccount,
+    )
+      ? view.ledgerAccount
+      : '';
+  }
+  if (section === 'Bank reconciliation') bankFilter = view.bankFilter || '';
+  if (section === 'Financial year') {
+    const year = view.financialYear;
+    financialYear =
+      /^[1-9]\d{3}$/.test(year?.bsYear) &&
+      validAccountDate(year?.from) &&
+      validAccountDate(year?.to) &&
+      year.from < year.to
+        ? year
+        : null;
+  }
+  return true;
+}
 const badge = (s) => `<span class="badge ${e(s.replaceAll(' ', '-'))}">${e(s)}</span>`;
 const addButton = (label, kind, permission) =>
   context.can(permission)
-    ? `<button class="btn" data-account-add="${kind}">+ ${label}</button>`
+    ? `<button type="button" class="btn" data-account-add="${kind}">+ ${label}</button>`
     : '';
 const partyName = (id) => context.records.parties.find((p) => p.id === id)?.name || 'Unknown party';
 const projectName = (id) => context.projects.find((p) => p.id === id)?.name || 'Unknown project';
 const visibleDrafts = () =>
-  visible(context.records.bills)
+  accountBills()
     .filter((bill) => bill.status === 'Draft')
     .sort((a, b) => date(b.bill_date).localeCompare(date(a.bill_date)));
 function visible(rows) {
@@ -136,43 +280,263 @@ function visible(rows) {
           .includes(query.toLowerCase())),
   );
 }
+function withinAccountDates(value) {
+  const day = date(value);
+  return (
+    (!accountFrom && !accountTo) ||
+    Boolean(day && (!accountFrom || day >= accountFrom) && (!accountTo || day <= accountTo))
+  );
+}
+const accountBills = () =>
+  visible(context.records.bills).filter((bill) => withinAccountDates(bill.bill_date));
+const accountPayments = () =>
+  visible(context.records.payments).filter((payment) => withinAccountDates(payment.payment_date));
 function table(headers, rows, { registerName, print = false } = {}) {
   const tableAttributes = print
     ? ''
     : registerName
       ? ` class="procurement-register-table" aria-label="${e(registerName)}" data-export-layout="register"`
       : ' class="accounts-register-table"';
-  return `<div class="${registerName ? '' : 'card '}table-wrap"><table${tableAttributes}><thead><tr>${headers.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.length ? rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('') : `<tr><td colspan="${headers.length}" class="empty">${registerName ? 'No matching records.' : 'No records yet. Use the buttons above to add your first record.'}</td></tr>`}</tbody></table></div>`;
+  return `<div class="${registerName ? '' : 'card '}table-wrap"><table${tableAttributes}><thead><tr>${headers.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.length ? rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('') : `<tr><td colspan="${headers.length}" class="empty">${registerName ? 'No matching records.' : 'No records to display.'}</td></tr>`}</tbody></table></div>`;
 }
 function outstanding(type) {
-  return visible(context.records.bills)
+  return accountBills()
     .filter((b) => b.type === type && b.status === 'Posted')
     .reduce((s, b) => s + Number(b.outstanding), 0);
 }
 function postedOutgoingPayments() {
-  return visible(context.records.payments).filter(
+  return accountPayments().filter(
     (payment) => payment.direction === 'Paid' && payment.status === 'Posted',
   );
 }
-const stat = (label, value, sub) =>
-  `<div class="stat"><div class="stat-label">${label}</div><div class="accounts-value">${money(value)}</div><div class="stat-foot">${sub}</div></div>`;
-function accountStats() {
+function visiblePayments() {
+  if (paymentView === 'posted-outgoing') return postedOutgoingPayments();
+  if (paymentView === 'receipts') {
+    const customers = new Set(
+      context.records.parties.filter((party) => party.type === 'Client').map((party) => party.id),
+    );
+    return accountPayments().filter(
+      (payment) =>
+        payment.direction === 'Received' &&
+        payment.status === 'Posted' &&
+        customers.has(payment.party_id),
+    );
+  }
+  if (paymentView === 'supplier-advances') {
+    const suppliers = new Set(
+      context.records.parties.filter((party) => party.type === 'Supplier').map((party) => party.id),
+    );
+    return accountPayments().filter(
+      (payment) => availableSupplierAdvance(payment) && suppliers.has(payment.party_id),
+    );
+  }
+  return accountPayments();
+}
+function stat(label, value, sub, action = '') {
+  const amount = money(value);
+  const contents = `<span class="stat-label">${label}</span><span class="accounts-value">${amount}</span><span class="stat-foot">${sub}</span>`;
+  const destination = action === 'paid' ? 'View posted outgoing payments' : 'View purchase bills';
+  return action
+    ? `<button class="stat account-stat-link" type="button" data-account-stat="${e(action)}" aria-label="${e(label)} ${e(amount)}. ${destination}">${contents}</button>`
+    : `<div class="stat">${contents}</div>`;
+}
+function accountStats(overview = false) {
+  if (!overview && ['receipts', 'supplier-advances'].includes(paymentView)) {
+    const payments = visiblePayments();
+    const unallocated = payments.reduce((sum, payment) => sum + Number(payment.unallocated), 0);
+    return `<div class="stats accounts-stats accounts-balance-stats">${
+      paymentView === 'receipts'
+        ? stat(
+            'Total received',
+            payments.reduce((sum, payment) => sum + Number(payment.amount), 0),
+            'Posted customer receipts',
+          ) + stat('Unallocated received', unallocated, 'Receipts available to allocate to sales')
+        : stat('Unallocated paid', unallocated, 'Available supplier advances')
+    }</div>`;
+  }
   const outgoing = postedOutgoingPayments();
-  return `<div class="stats accounts-stats accounts-balance-stats">${stat('To pay', outstanding('Purchase'), 'Posted purchase bills, less linked payments')}${stat(
+  return `<div class="stats accounts-stats accounts-balance-stats">${overview ? stat('To pay', outstanding('Purchase'), 'Current balance on posted purchase bills') : ''}${stat(
     'Total paid',
     outgoing.reduce((sum, payment) => sum + Number(payment.amount), 0),
     'Posted outgoing payments, including advances',
-  )}${stat('To receive', outstanding('Sale'), 'Posted sales bills, less linked receipts')}${stat(
+    overview || paymentView === 'all' ? 'paid' : '',
+  )}${overview ? stat('To receive', outstanding('Sale'), 'Current balance on posted sales bills') : ''}${stat(
     'Unallocated paid',
     outgoing.reduce((sum, payment) => sum + Number(payment.unallocated), 0),
     'Advances available to allocate to purchases',
-  )}${stat(
-    'Unallocated received',
-    visible(context.records.payments)
-      .filter((p) => p.direction === 'Received' && p.status === 'Posted')
-      .reduce((s, p) => s + Number(p.unallocated), 0),
-    'Receipts available to allocate to sales',
-  )}</div>`;
+  )}${
+    overview || paymentView === 'all'
+      ? stat(
+          'Unallocated received',
+          accountPayments()
+            .filter((p) => p.direction === 'Received' && p.status === 'Posted')
+            .reduce((s, p) => s + Number(p.unallocated), 0),
+          'Receipts available to allocate to sales',
+        )
+      : ''
+  }</div>`;
+}
+function accountsNavigation() {
+  const option = (name) =>
+    `<option value="${e(name)}" ${name === section ? 'selected' : ''}>${e(name)}</option>`;
+  const queued = (context.records.received_po_queue || []).filter(
+    (row) => row.stage !== 'Paid',
+  ).length;
+  const button = (name) =>
+    `<button type="button" data-account-tab="${e(name)}"${name === section ? ' aria-current="page"' : ''}>${e(name)}${name === 'Received POs' ? ' · ' + queued : ''}</button>`;
+  return `<label class="mobile-section-picker">Accounts section<select id="accounts-section-picker">${option('Overview')}${Object.entries(
+    sectionGroups,
+  )
+    .map(
+      ([label, sections]) =>
+        `<optgroup label="${e(label)}">${sections.map(option).join('')}</optgroup>`,
+    )
+    .join(
+      '',
+    )}</select></label><nav class="account-tabs" id="accounts-navigation" aria-label="Accounts sections">
+      ${button('Overview')}
+      ${Object.entries(sectionGroups)
+        .map(
+          ([label, sections]) => `<details class="account-tab-group" name="accounts-navigation">
+        <summary${sections.includes(section) ? ' class="active"' : ''}>${e(label)}</summary>
+        <div class="account-tab-menu">${sections.map(button).join('')}</div>
+      </details>`,
+        )
+        .join('')}
+      ${section === 'Overview' ? '' : `<span class="account-current-section">${e(section)}</span>`}
+    </nav>`;
+}
+function accountsToolbar(companyScope, filterParties, bankPage, customerDetailOpen) {
+  const bankDetailOpen = bankPage && Boolean(bankSelection);
+  const showSearch = !customerDetailOpen && !bankDetailOpen;
+  const showParty = !bankPage && !customerDetailOpen;
+  const showDates = datedSections.includes(section);
+  const createAction = sectionCreateActions[section];
+  const activeCount = [
+    showSearch && query.trim(),
+    !bankPage && projectFilter,
+    showParty && partyFilter,
+    showDates && (accountFrom || accountTo),
+    section === 'Payments' && paymentView !== 'all',
+    section === 'Purchases' && purchaseDueWindow,
+  ].filter(Boolean).length;
+  const filterButton = bankDetailOpen
+    ? ''
+    : `<button type="button" class="btn secondary accounts-filter-toggle" id="accounts-filter-toggle" aria-expanded="${filtersOpen}" aria-controls="accounts-filter-panel"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16l-6 7v5l-4 2v-7z"/></svg>Filters${activeCount ? `<span aria-label="${activeCount} active">${activeCount}</span>` : ''}</button>`;
+  const exportLabel = customerDetailOpen
+    ? 'Export payment schedule'
+    : bankDetailOpen
+      ? 'Export transactions'
+      : 'Export CSV';
+  return `<div class="accounts-toolbar"><div class="accounts-filter-actions">${filterButton}${savedAccountsMenu()}${accountsLayoutControl()}</div><div class="accounts-filter-actions"><button type="button" class="btn secondary" id="accounts-export">${exportLabel}</button>${createAction ? addButton(...createAction) : ''}</div></div>${
+    bankDetailOpen
+      ? ''
+      : `<div class="accounts-filter-panel" id="accounts-filter-panel"${filtersOpen ? '' : ' hidden'}>
+    <div class="accounts-filters">
+      ${showSearch ? `<input id="accounts-search" value="${e(query)}" placeholder="Search accounts…" aria-label="Search accounts">` : ''}
+      ${bankPage ? '' : `<select id="accounts-project" aria-label="Accounts project filter"><option value="">${companyScope ? 'All sites &amp; Head Office' : 'All assigned projects'}</option>${context.projects.map((p) => `<option value="${p.id}" ${projectFilter === p.id ? 'selected' : ''}>${e(p.name)}</option>`).join('')}</select>`}
+      ${showParty ? `<select id="accounts-party" aria-label="Accounts party filter"><option value="">All parties</option>${filterParties.map((p) => `<option value="${p.id}" ${partyFilter === p.id ? 'selected' : ''}>${e(p.name)}</option>`).join('')}</select>` : ''}
+      ${section === 'Payments' ? paymentViewFilter() : ''}${section === 'Purchases' ? purchaseDueFilter() : ''}
+    </div>${showDates ? accountsDateFilter() : ''}</div>`
+  }`;
+}
+function savedAccountsMenu() {
+  return `<details id="accounts-saved-views" class="accounts-saved-views">
+    <summary class="btn secondary">Saved views</summary>
+    <div class="accounts-saved-menu">
+      ${savedAccountsViews.length ? `<ul>${savedAccountsViews.map((view, index) => `<li><button type="button" class="accounts-saved-choice" data-open-accounts-view="${index}">${e(view.name)}<small>${e(view.section)}</small></button><button type="button" class="linkbutton" data-remove-accounts-view="${index}" aria-label="Remove saved view ${e(view.name)}">Remove</button></li>`).join('')}</ul>` : ''}
+      <form id="save-accounts-view"><label for="accounts-view-name">View name</label><input id="accounts-view-name" name="name" maxlength="60" required><button type="submit" class="btn">Save current view</button><p class="form-error" role="alert" hidden></p></form>
+    </div>
+  </details>`;
+}
+function accountsLayoutControl() {
+  return `<div class="accounts-layout-control" role="group" aria-label="Accounts view">${[
+    ['rows', 'Rows'],
+    ['cards', 'Cards'],
+  ]
+    .map(
+      ([layout, label]) =>
+        `<button type="button" data-accounts-layout="${layout}" aria-pressed="${accountsLayout === layout}" aria-controls="accounts-records">${label}</button>`,
+    )
+    .join('')}</div>`;
+}
+function accountsDateFilter() {
+  return `<form id="accounts-date-filter" class="accounting-period accounts-date-filter" aria-label="Accounts date range">
+    <label>From date<input type="date" name="from" value="${e(accountFrom)}"></label>
+    <label>Through date<input type="date" name="to" value="${e(accountTo)}"></label>
+    <div class="accounts-date-actions">
+      <button type="submit" class="btn secondary">Apply dates</button>
+      <button type="button" class="btn secondary" id="accounts-this-month">This month</button>
+      <button type="button" class="btn secondary" id="accounts-all-dates">All dates</button>
+    </div>
+    <p class="form-error" role="alert" hidden></p>
+  </form>`;
+}
+function paymentViewFilter() {
+  return `<label class="accounts-payment-filter">Payment view<select id="accounts-payment-view">
+    ${Object.entries(paymentViews)
+      .map(
+        ([value, label]) =>
+          `<option value="${value}"${value === paymentView ? ' selected' : ''}>${label}</option>`,
+      )
+      .join('')}
+  </select></label>`;
+}
+function purchaseDueFilter() {
+  return `<label class="accounts-payment-filter">Purchase bill due date<select id="accounts-purchase-due">
+    <option value=""${purchaseDueWindow ? '' : ' selected'}>All purchase bills</option>
+    ${Object.entries(purchaseDueWindows)
+      .map(
+        ([key, { label }]) =>
+          `<option value="${key}"${key === purchaseDueWindow ? ' selected' : ''}>${label}</option>`,
+      )
+      .join('')}
+  </select></label>`;
+}
+function duePurchaseBills(bills, window, day) {
+  let through = day;
+  if (window.days) {
+    const end = new Date(day + 'T00:00:00Z');
+    end.setUTCDate(end.getUTCDate() + window.days);
+    through = date(end.toISOString());
+  }
+  return bills.filter((bill) => {
+    const due = date(bill.due_date);
+    return (
+      bill.type === 'Purchase' &&
+      bill.status === 'Posted' &&
+      Number(bill.outstanding) > 0 &&
+      Boolean(due) &&
+      (window.days ? due >= day && due <= through : due < day)
+    );
+  });
+}
+function purchaseBills() {
+  const bills = accountBills();
+  return purchaseDueWindow
+    ? duePurchaseBills(bills, purchaseDueWindows[purchaseDueWindow], today()).sort((a, b) =>
+        date(a.due_date).localeCompare(date(b.due_date)),
+      )
+    : bills
+        .filter((bill) => bill.type === 'Purchase')
+        .sort((a, b) => date(b.bill_date).localeCompare(date(a.bill_date)));
+}
+function supplierPaymentSchedule(bills, day) {
+  const cards = Object.entries(purchaseDueWindows).map(([key, window]) => {
+    const due = duePurchaseBills(bills, window, day);
+    return stat(
+      window.label,
+      due.reduce((total, bill) => total + Number(bill.outstanding), 0),
+      `${due.length} ${due.length === 1 ? 'bill' : 'bills'}`,
+      key,
+    );
+  });
+  return `<section aria-labelledby="supplier-payments-title">
+    <div class="section-toolbar"><div><h2 id="supplier-payments-title">Supplier payments due</h2>
+      <p class="sub">Open balances on posted purchase bills. The 30-day total includes the next 7 days.</p>
+    </div></div>
+    <div class="stats accounts-stats accounts-balance-stats">${cards.join('')}</div>
+  </section>`;
 }
 export function commerceView(ctx) {
   const companyScope = ctx.user?.role === 'director' || ctx.user?.head_office_accounts === true;
@@ -199,6 +563,10 @@ export function commerceView(ctx) {
   if (!ctx.can('view:commerce'))
     return '<div class="summary-note">You do not have accounts access. Ask a director to assign the accounts permissions in Settings & access.</div>';
   rememberAccountsView(ctx.user, ctx.records);
+  const recordsView = (html) =>
+    `<div id="accounts-records" data-accounts-view="${accountsLayout}">${html}</div>`;
+  if (section === 'Financial year')
+    return `${accountsNavigation()}<div class="section-toolbar accounts-toolbar"><h1>Financial year</h1><div class="accounts-filter-actions">${savedAccountsMenu()}${accountsLayoutControl()}</div></div>${recordsView(financialYearView())}`;
   const bankPage = section === 'Bank accounts';
   const customerDetailOpen = section === 'Customers' && Boolean(customerSelection);
   const directoryType =
@@ -208,7 +576,7 @@ export function commerceView(ctx) {
     : ctx.records.parties;
   if (directoryType && partyFilter && !filterParties.some((party) => party.id === partyFilter))
     partyFilter = '';
-  return `<div class="page-heading accounts-heading"><div><h1>Parties, bills & payments</h1><p class="sub">One place for every supplier, client, bill, and settlement.</p></div><div class="actions">${bankPage ? '' : '<button type="button" class="btn secondary" data-bank-directory>Bank accounts</button>'}${addButton('Party', 'party', 'manage:parties')}${addButton('Purchase bill', 'purchase', 'create:bills')}${addButton('Sales bill', 'sale', 'create:bills')}${addButton('Payment / receipt', 'payment', 'create:payments')}</div></div><label class="mobile-section-picker">Accounts section<select id="accounts-section-picker">${tabs.map((t) => `<option value="${t}" ${t === section ? 'selected' : ''}>${t}</option>`).join('')}</select></label><div class="tabbar account-tabs">${tabs.map((t) => `<button data-account-tab="${t}" class="${section === t ? 'active' : ''}">${t}${t === 'Received POs' ? ' · ' + (ctx.records.received_po_queue || []).filter((r) => r.stage !== 'Paid').length : ''}</button>`).join('')}</div><div class="accounts-filters">${customerDetailOpen || (bankPage && bankSelection) ? '' : `<input id="accounts-search" value="${e(query)}" placeholder="Search accounts…" aria-label="Search accounts">`}${bankPage ? '' : `<select id="accounts-project" aria-label="Accounts project filter"><option value="">${companyScope ? 'All sites &amp; Head Office' : 'All assigned projects'}</option>${ctx.projects.map((p) => `<option value="${p.id}" ${projectFilter === p.id ? 'selected' : ''}>${e(p.name)}</option>`).join('')}</select>${customerDetailOpen ? '' : `<select id="accounts-party" aria-label="Accounts party filter"><option value="">All parties</option>${filterParties.map((p) => `<option value="${p.id}" ${partyFilter === p.id ? 'selected' : ''}>${e(p.name)}</option>`).join('')}</select>`}`}<button class="btn secondary" id="accounts-export">${customerDetailOpen ? 'Export payment schedule' : bankPage && bankSelection ? 'Export transactions' : 'Export CSV'}</button></div>${bankPage ? '' : receiptNotice()}${directoryType || bankPage ? '' : accountStats()}${content()}<p class="accounts-note">Payments here record money paid or received; they do not transfer money. Party contact details are shared with accounts users. ${companyScope ? 'Choose Head Office for office bills, payments, and journal entries.' : 'Bills, payments, and balances are restricted to assigned projects.'} Tax rates are entered per bill.</p>`;
+  return `${accountsNavigation()}${accountsToolbar(companyScope, filterParties, bankPage, customerDetailOpen)}${bankPage ? '' : receiptNotice()}${recordsView(content())}<p class="accounts-note">Payments here record money paid or received; they do not transfer money. Party contact details are shared with accounts users. ${companyScope ? 'Choose Head Office for office bills, payments, and journal entries.' : 'Bills, payments, and balances are restricted to assigned projects.'} Tax rates are entered per bill.</p>`;
 }
 function content() {
   if (section === 'Bank accounts') return bankAccountsView();
@@ -240,17 +608,23 @@ function content() {
   if (section === 'Customers') return customersView();
   if (section === 'Purchases' || section === 'Sales')
     return billsView(section === 'Purchases' ? 'Purchase' : 'Sale');
-  if (section === 'Payments') return paymentsView();
+  if (section === 'Payments') return accountStats() + paymentsView();
   if (section === 'Party ledger') return ledgerView();
-  const bills = visible(context.records.bills),
+  const bills = accountBills(),
     now = today();
   const overdue = bills
-    .filter((b) => b.status === 'Posted' && Number(b.outstanding) > 0 && date(b.due_date) < now)
+    .filter(
+      (b) =>
+        b.status === 'Posted' &&
+        Number(b.outstanding) > 0 &&
+        date(b.due_date) &&
+        date(b.due_date) < now,
+    )
     .sort((a, b) => date(a.due_date).localeCompare(date(b.due_date)));
   const drafts = visibleDrafts().length;
-  return `<div class="section-toolbar"><h2>Overdue bills <span>${overdue.length} outstanding</span></h2>${drafts ? `<button type="button" class="btn secondary" id="open-draft-bills" aria-haspopup="dialog">${drafts} draft ${drafts === 1 ? 'bill' : 'bills'} awaiting review <span aria-hidden="true">→</span></button>` : ''}</div>${billTable(overdue)}<div class="section-toolbar" style="margin-top:24px"><h2>Recent transactions</h2></div>${table(
+  return `${accountStats(true)}${supplierPaymentSchedule(bills, now)}<div class="section-toolbar"><h2>Overdue bills <span>${overdue.length} outstanding</span></h2>${drafts ? `<button type="button" class="btn secondary" id="open-draft-bills" aria-haspopup="dialog">${drafts} draft ${drafts === 1 ? 'bill' : 'bills'} awaiting review <span aria-hidden="true">→</span></button>` : ''}</div>${billTable(overdue)}<div class="section-toolbar" style="margin-top:24px"><h2>Recent transactions</h2></div>${table(
     ['Date', 'Transaction', 'Party', 'Project', 'Amount'],
-    ledgerRows()
+    ledgerRows(true)
       .slice()
       .reverse()
       .slice(0, 8)
@@ -293,13 +667,13 @@ function dayToDayExpensesView() {
       `<strong>${e(expense.category)}</strong><small>${e(expense.description)}</small><small>${e(expenseFundingLabel(expense))}${expense.payment_recipient ? ' · Pay to ' + e(expense.payment_recipient) : ''}</small>`,
       money(expense.amount),
       e(expense.submitted_by_name || 'Recorded user'),
-      `${badge(expense.status)}${expensePaymentStatus(expense)}${expense.reviewed_by_name ? `<small>${e(expense.reviewed_by_name)} · ${date(expense.reviewed_at)}</small>` : '<small>Awaiting independent review</small>'}${expense.review_note ? `<small>${e(expense.review_note)}</small>` : ''}`,
+      `${badge(expense.status)}${expensePaymentStatus(expense)}${expense.reviewed_by_name ? `<small>${e(expense.reviewed_by_name)} · ${date(expense.reviewed_at)}</small>` : '<small>Awaiting review</small>'}${expense.review_note ? `<small>${e(expense.review_note)}</small>` : ''}`,
       expensePaymentAction(expense, canRecordHeadOfficePayment()) ||
         (expense.status === 'Pending' &&
         expense.funding_source !== 'site_advance' &&
         (expense.funding_source !== 'head_office' || hasHeadOfficeAccounting()) &&
         context.can('approve:expenses') &&
-        expense.submitted_by !== context.user?.id
+        canReviewSubmission(context.user, expense.submitted_by)
           ? `<div class="account-row-actions"><button class="linkbutton" data-day-expense-review="${e(expense.id)}:Approved">Approve</button><button class="linkbutton danger-link" data-day-expense-review="${e(expense.id)}:Rejected">Reject</button></div>`
           : '—'),
     ]),
@@ -392,7 +766,7 @@ function journalVouchersView() {
         `${e(voucher.description)}<details><summary>${lines.length} accounting lines</summary>${lines.map((line) => `${e(accountName(line.account_id))} · Dr ${money(line.debit)} · Cr ${money(line.credit)}`).join('<br>')}</details>`,
         `${money(debit)}<small>Credit ${money(credit)}</small>`,
         badge(voucher.status),
-        `<small>Prepared by ${e(voucher.created_by_name)}</small>${voucher.posted_by_name ? `<small>Posted by ${e(voucher.posted_by_name)}</small>` : ''}${voucher.void_reason ? `<small>${e(voucher.void_reason)}</small>` : ''}<div class="account-row-actions">${voucher.status === 'Draft' && voucher.created_by !== context.user.id && context.can('post:journals') ? `<button class="linkbutton" data-journal-action="${voucher.id}:Posted">Post</button>` : ''}${voucher.status === 'Posted' && context.can('post:journals') ? `<button class="linkbutton danger-link" data-journal-action="${voucher.id}:Voided">Void</button>` : ''}</div>`,
+        `<small>Prepared by ${e(voucher.created_by_name)}</small>${voucher.posted_by_name ? `<small>Posted by ${e(voucher.posted_by_name)}</small>` : ''}${voucher.void_reason ? `<small>${e(voucher.void_reason)}</small>` : ''}<div class="account-row-actions">${voucher.status === 'Draft' && canReviewSubmission(context.user, voucher.created_by) && context.can('post:journals') ? `<button class="linkbutton" data-journal-action="${voucher.id}:Posted">Post</button>` : ''}${voucher.status === 'Posted' && context.can('post:journals') ? `<button class="linkbutton danger-link" data-journal-action="${voucher.id}:Voided">Void</button>` : ''}</div>`,
       ];
     }),
   )}`;
@@ -490,6 +864,119 @@ function financialStatementsView() {
     ]),
   )}</section></div><p class="accounts-note">Management statements from posted journals only. Enter and approve opening balances, depreciation, accruals, inventory adjustments and year-end tax journals before finalization.</p>`;
 }
+function financialYearView() {
+  const { bsYear = '', from = '', to = '' } = financialYear || {};
+  const scope =
+    context.user?.role === 'director'
+      ? 'All sites and Head Office'
+      : hasHeadOfficeAccounting()
+        ? 'Assigned projects and Head Office'
+        : 'Assigned projects';
+  return `<p class="sub">Review year-end balances and see what would carry into the next year. ${scope}.</p>
+    <form id="financial-year-form" class="accounting-period financial-year-form" aria-label="Financial year dates" aria-describedby="financial-year-date-help">
+      <p class="accounts-note" id="financial-year-date-help">Enter the AD dates for Shrawan 1 and the last day of Ashad from your approved calendar.</p>
+      <label>Starting BS year<input name="bsYear" inputmode="numeric" pattern="[1-9][0-9]{3}" maxlength="4" placeholder="e.g. 2083" value="${e(bsYear)}" required></label>
+      <label>Start date (AD)<input name="from" type="date" value="${e(from)}" required></label>
+      <label>Closing date (AD)<input name="to" type="date" max="9999-12-30" value="${e(to)}" required></label>
+      <button type="submit" class="btn">Preview year</button>
+      <p class="form-error" role="alert" hidden></p>
+    </form>${financialYear ? financialYearPreview(financialYear) : ''}`;
+}
+
+function financialYearPreview({ bsYear, from, to }) {
+  const records = context.records;
+  const throughCutoff = (value) => Boolean(date(value) && date(value) <= to);
+  const vouchers = (records.journal_vouchers || []).filter((row) =>
+    throughCutoff(row.voucher_date),
+  );
+  const posted = new Map(
+    vouchers.filter((row) => row.status === 'Posted').map((row) => [row.id, row]),
+  );
+  const accounts = new Map((records.ledger_accounts || []).map((account) => [account.id, account]));
+  const balances = new Map();
+  const postedWithLines = new Set();
+  let periodResult = 0;
+  let periodLineCount = 0;
+  for (const line of records.journal_lines || []) {
+    const voucher = posted.get(line.voucher_id);
+    if (!voucher) continue;
+    postedWithLines.add(voucher.id);
+    const net = Math.round(Number(line.debit) * 100) - Math.round(Number(line.credit) * 100);
+    balances.set(line.account_id, (balances.get(line.account_id) || 0) + net);
+    if (date(voucher.voucher_date) >= from) {
+      periodLineCount++;
+      if (['Income', 'Expense'].includes(accounts.get(line.account_id)?.type)) periodResult -= net;
+    }
+  }
+  const rows = Array.from(balances, ([id, closing]) => ({
+    account: accounts.get(id),
+    closing,
+  }))
+    .filter((row) => row.closing)
+    .sort((a, b) => (a.account?.code || '').localeCompare(b.account?.code || ''));
+  const isTemporary = (row) => ['Income', 'Expense'].includes(row.account?.type);
+  const missingAccounts = [...balances.keys()].some((id) => !accounts.has(id));
+  const difference = rows.reduce((sum, row) => sum + row.closing, 0);
+  const residualResult = rows.filter(isTemporary).reduce((sum, row) => sum + row.closing, 0);
+  const drafts = [
+    ...vouchers
+      .filter((row) => row.status === 'Draft')
+      .map((row) => [row.voucher_no, row.voucher_date, row.project_id, 'Journal']),
+    ...records.bills
+      .filter((row) => row.status === 'Draft' && throughCutoff(row.bill_date))
+      .map((row) => [row.number, row.bill_date, row.project_id, row.type + ' bill']),
+    ...(records.accounting_adjustments || [])
+      .filter((row) => row.status === 'Draft' && throughCutoff(row.note_date))
+      .map((row) => [row.note_number, row.note_date, row.project_id, 'Credit / debit note']),
+  ].sort((a, b) => date(a[1]).localeCompare(date(b[1])));
+  const balanceLabel = (value) =>
+    value ? `${money(Math.abs(value) / 100)} ${value > 0 ? 'Dr' : 'Cr'}` : '—';
+  const missingLines = postedWithLines.size !== posted.size;
+  const trialBalanceCheck = !posted.size
+    ? 'No posted journals through the closing date'
+    : missingLines
+      ? 'Some posted vouchers have no ledger lines'
+      : difference
+        ? `Out of balance by ${money(Math.abs(difference) / 100)}`
+        : missingAccounts
+          ? 'Review missing ledger accounts'
+          : 'Debits and credits balance';
+  const canPreview = posted.size && !missingLines && !difference && !missingAccounts;
+  const openingRows = rows.map((row) => [
+    row.account
+      ? `<strong>${e(row.account.code)} · ${e(row.account.name)}</strong><small>${e(row.account.type)}</small>`
+      : 'Unknown ledger account',
+    balanceLabel(row.closing),
+    canPreview ? balanceLabel(isTemporary(row) ? 0 : row.closing) : '—',
+  ]);
+  if (canPreview && residualResult)
+    openingRows.push([
+      '<strong>Unclosed result for equity review</strong>',
+      '—',
+      balanceLabel(residualResult),
+    ]);
+  const nextYear = Number(bsYear) + 1;
+  const openingDate = new Date(Date.parse(to) + 86400000).toISOString().slice(0, 10);
+  return `<section class="financial-year-section" aria-labelledby="year-closing-title">
+    <div class="section-toolbar"><div><h2 id="year-closing-title" tabindex="-1">FY ${e(bsYear)}/${String(nextYear).slice(-2)} closing checklist</h2>
+    <p class="sub">Shrawan 1, ${e(bsYear)} to end of Ashad, ${nextYear} BS · ${e(from)} to ${e(to)} AD</p></div></div>
+    <ul class="financial-year-checks">
+      <li><strong>Posted trial balance through closing date</strong><span>${trialBalanceCheck}${canPreview && !periodLineCount ? ' · No posted journal lines in this financial year' : ''}</span></li>
+      <li><strong>Draft records through closing date</strong>${drafts.length ? `<details><summary>${drafts.length} ${drafts.length === 1 ? 'draft needs' : 'drafts need'} review</summary><ul>${drafts.map(([number, day, project, type]) => `<li>${e(type)} ${e(number)} · ${e(date(day))} · ${e(projectName(project))}</li>`).join('')}</ul></details>` : '<span>No drafts found</span>'}</li>
+      <li><strong>Cash, bank and party balances</strong><span>Manually reconcile statements, receivables, payables and advances at the cutoff.</span></li>
+      <li><strong>Inventory, assets and year-end adjustments</strong><span>Manually review stock, depreciation, project retentions and tax adjustments.</span></li>
+    </ul>
+  </section>
+  <section class="financial-year-section" aria-labelledby="year-opening-title">
+    <div class="section-toolbar"><div><h2 id="year-opening-title">Opening balance preview</h2>
+    <p class="sub">Shrawan 1, ${nextYear} BS · ${openingDate} AD. Based on current posted journals through the closing date.</p></div></div>
+    ${canPreview && periodLineCount ? `<p class="summary-note">${periodResult < 0 ? 'Net loss' : 'Net result'} for this financial year · <strong>${money(Math.abs(periodResult) / 100)}</strong></p>` : ''}
+    ${rows.length ? table(['Ledger account', 'Closing balance', 'Proposed opening'], openingRows) : '<p class="summary-note">No nonzero ledger balances through the closing date.</p>'}
+    ${rows.length && !canPreview ? '<p class="accounts-note">Resolve the trial balance check before using proposed opening amounts.</p>' : ''}
+    ${canPreview && residualResult ? '<p class="accounts-note">The equity review line combines income and expense balances still open at the cutoff, including any from prior years. The accountant must confirm the treatment.</p>' : ''}
+  </section>`;
+}
+
 function accountingPeriodsView() {
   const periods = [...(context.records.accounting_periods || [])].sort((a, b) =>
     date(b.period_from).localeCompare(date(a.period_from)),
@@ -834,7 +1321,7 @@ function bankTransferEditor() {
       field('voucher_no', 'Voucher number', 'text', '', 'maxlength="100"') +
       field('amount', 'Transferred amount (NPR)', 'number', '', 'min="0.01" step="0.01"') +
       field('description', 'Bank reference / note', 'text', '', 'maxlength="500"') +
-      '<p class="accounts-note wide">An independent reviewer posts the voucher in Journal vouchers. Finance can then reconcile each bank side separately.</p>',
+      '<p class="accounts-note wide">An authorized reviewer posts the voucher in Journal vouchers. Finance can then reconcile each bank side separately.</p>',
     ({ project_id, from, to, voucher_date, voucher_no, amount, description }) => {
       if (from === to) throw Error('Choose two different bank accounts.');
       const source = bankAccounts().find((bank) => bank.id === from);
@@ -1205,7 +1692,7 @@ function bankReconciliationView(bank) {
       ${row.note ? `<small>${e(row.note)}</small>` : ''}${
         row.reopened_at
           ? ''
-          : `<div class="account-row-actions">${!row.reviewed_at && row.created_by !== context.user.id ? `<button class="linkbutton" data-bank-review="${e(row.id)}:approve">Approve</button>` : ''}
+          : `<div class="account-row-actions">${!row.reviewed_at && canReviewSubmission(context.user, row.created_by) ? `<button class="linkbutton" data-bank-review="${e(row.id)}:approve">Approve</button>` : ''}
         <button class="linkbutton" data-bank-review="${e(row.id)}:reopen">Reopen</button></div>`
       }`,
           ]),
@@ -1245,7 +1732,7 @@ function adjustmentsView() {
       money(note.net_amount),
       money(note.tax_amount),
       money(note.total_amount),
-      `${badge(note.status)}${note.status === 'Draft' && context.can('manage:accounting_adjustments') ? `<small>Prepared by ${e(note.created_by_name)}</small><button class="linkbutton" data-post-adjustment="${note.id}">Post note</button>` : note.posted_by_name ? `<small>Posted by ${e(note.posted_by_name)}</small>` : ''}`,
+      `${badge(note.status)}${note.status === 'Draft' && context.can('manage:accounting_adjustments') && canReviewSubmission(context.user, note.created_by) ? `<small>Prepared by ${e(note.created_by_name)}</small><button class="linkbutton" data-post-adjustment="${note.id}">Post note</button>` : note.posted_by_name ? `<small>Posted by ${e(note.posted_by_name)}</small>` : ''}`,
     ]),
   )}`;
 }
@@ -1542,6 +2029,7 @@ function partiesView(type) {
       (!query || JSON.stringify(p).toLowerCase().includes(query.toLowerCase())),
   );
   const paidByParty = new Map();
+  const bills = accountBills().filter((bill) => bill.status === 'Posted');
   for (const payment of postedOutgoingPayments())
     paidByParty.set(
       payment.party_id,
@@ -1563,9 +2051,7 @@ function partiesView(type) {
         'Actions',
       ],
       ps.map((p) => {
-        const bs = visible(context.records.bills).filter(
-          (b) => b.party_id === p.id && b.status === 'Posted',
-        );
+        const bs = bills.filter((bill) => bill.party_id === p.id);
         return [
           `<strong>${e(p.name)}</strong><small>${e(p.address)}</small>`,
           badge(p.type),
@@ -1772,13 +2258,41 @@ function customerDetail(customer) {
   </section>`;
 }
 function billsView(type) {
+  if (type === 'Purchase') {
+    const bills = purchaseBills();
+    return purchaseDueWindow && !bills.length
+      ? '<p class="empty">No outstanding purchase bills match this due-date filter.</p>'
+      : billTable(bills);
+  }
   return billTable(
-    visible(context.records.bills)
+    accountBills()
       .filter((b) => b.type === type)
       .sort((a, b) => date(b.bill_date).localeCompare(date(a.bill_date))),
   );
 }
+const openPurchaseBill = (bill) =>
+  bill?.type === 'Purchase' && bill.status === 'Posted' && Number(bill.outstanding) > 0;
+const availableSupplierAdvance = (payment) =>
+  payment.direction === 'Paid' && payment.status === 'Posted' && Number(payment.unallocated) > 0;
+const supplierProjectKey = (row) => `${row.project_id}:${row.party_id}`;
+function supplierAdvancesFor(bill) {
+  if (!openPurchaseBill(bill)) return [];
+  return context.records.payments.filter(
+    (payment) =>
+      availableSupplierAdvance(payment) &&
+      payment.party_id === bill.party_id &&
+      payment.project_id === bill.project_id,
+  );
+}
 function billTable(bs) {
+  const advances = new Map();
+  if (bs.some(openPurchaseBill)) {
+    for (const payment of context.records.payments.filter(availableSupplierAdvance)) {
+      const key = supplierProjectKey(payment);
+      advances.set(key, (advances.get(key) || 0) + Number(payment.unallocated));
+    }
+  }
+  const canAllocate = context.can('create:payments');
   return table(
     [
       'Bill / party',
@@ -1790,13 +2304,15 @@ function billTable(bs) {
       'Actions',
     ],
     bs.map((b) => {
-      const late = b.status === 'Posted' && Number(b.outstanding) > 0 && date(b.due_date) < today();
+      const due = date(b.due_date);
+      const late = b.status === 'Posted' && Number(b.outstanding) > 0 && due && due < today();
+      const advance = openPurchaseBill(b) ? advances.get(supplierProjectKey(b)) : 0;
       return [
         `<strong>${e(b.number)}</strong><small>${e(partyName(b.party_id))} · ${e(b.type)}</small>`,
         e(projectName(b.project_id)),
-        `${date(b.bill_date)}<small class="${late ? 'overdue-text' : ''}">Due ${date(b.due_date)}</small>`,
+        `${date(b.bill_date)}${due ? `<small class="${late ? 'overdue-text' : ''}">Due ${e(due)}</small>` : ''}`,
         `<span class="bill-register-amount">${money(b.total)}</span>`,
-        `<span class="bill-register-amount">${money(b.outstanding)}</span>`,
+        `<span class="bill-register-amount">${money(b.outstanding)}</span>${advance ? `<small>Supplier advance available · ${money(advance)}</small>${canAllocate ? `<button type="button" class="linkbutton" data-review-supplier-advance="${e(b.id)}">Review advances</button>` : ''}` : ''}`,
         `${badge(b.status === 'Posted' ? (Number(b.outstanding) === 0 ? 'Paid' : Number(b.settled) > 0 ? 'Part paid' : 'Unpaid') : b.status)}<small>VAT: ${e(b.vat_category || 'Unclassified')}${b.type === 'Purchase' && vatTaxable.has(b.vat_category) ? ' · ' + formatQuantity(b.input_tax_claimable || 0, 3) + '% claimable' : ''}</small>${b.match_status ? `<small>${e(b.match_status)} · ${e(String(b.match_note || '').replace(/NPR (-?\d+\.\d{2})\b/g, (_, amount) => money(amount)))}</small>` : ''}`,
         `<div class="account-row-actions"><button class="linkbutton" data-bill-view="${b.id}">View</button>${b.status === 'Draft' && context.can('create:bills') ? `<button class="linkbutton" data-bill-edit="${b.id}">Edit</button>` : ''}${b.status === 'Draft' && context.can('post:bills') ? `<button class="linkbutton" data-bill-post="${b.id}">${b.type === 'Purchase' ? 'Verify & post' : 'Post'}</button>` : ''}${b.status === 'Posted' && Number(b.outstanding) > 0 && context.can('create:payments') ? `<button class="linkbutton" data-bill-pay="${b.id}">${b.type === 'Purchase' ? 'Pay' : 'Receive'}</button>` : ''}${b.status !== 'Voided' && context.can('void:commerce') ? `<button class="linkbutton danger-link" data-account-void="bills:${b.id}">Void</button>` : ''}</div>`,
       ];
@@ -1815,7 +2331,7 @@ function paymentsView() {
       'Status',
       'Actions',
     ],
-    visible(context.records.payments)
+    visiblePayments()
       .slice()
       .sort((a, b) => date(b.payment_date).localeCompare(date(a.payment_date)))
       .map((p) => [
@@ -1830,9 +2346,9 @@ function paymentsView() {
       ]),
   );
 }
-function ledgerRows() {
+function ledgerRows(dateFiltered = false) {
   return [
-    ...visible(context.records.bills)
+    ...(dateFiltered ? accountBills() : visible(context.records.bills))
       .filter((b) => b.status === 'Posted')
       .map((b) => ({
         id: b.id,
@@ -1843,7 +2359,7 @@ function ledgerRows() {
         project_id: b.project_id,
         value: Number(b.total) * (b.type === 'Sale' ? 1 : -1),
       })),
-    ...visible(context.records.payments)
+    ...(dateFiltered ? accountPayments() : visible(context.records.payments))
       .filter((p) => p.status === 'Posted')
       .map((p) => ({
         id: p.id,
@@ -2635,7 +3151,7 @@ function paymentEditor(billId, advanceProject) {
   const title = advance
     ? 'Record customer advance'
     : bill
-      ? 'Record settlement · ' + bill.number
+      ? 'Record settlement · ' + e(bill.number)
       : 'Record payment / receipt';
   const f = formModal(
     title,
@@ -2652,6 +3168,9 @@ function paymentEditor(billId, advanceProject) {
       (advance
         ? ''
         : '<label class="field">Bill allocation<select name="bill_id" id="payment-bill"><option value="">Advance / unallocated</option></select></label>') +
+      (advance
+        ? ''
+        : '<div id="payment-available-advance" class="summary-note wide" hidden></div>') +
       '<label class="field wide">Notes<textarea name="notes" rows="2" maxlength="2000"></textarea></label>' +
       `<p class="accounts-note wide">${advance ? 'This receipt will appear as an available advance for this customer and project.' : 'Enter a reference you can reconcile with cash or bank records. Recording this entry does not send or transfer money.'}</p>`,
     (body) => context.api('commerce/payments', 'POST', advance ? { ...body, ...advance } : body),
@@ -2669,6 +3188,18 @@ function paymentEditor(billId, advanceProject) {
     updateBank();
   }
   if (advance) return;
+  const notice = f.querySelector('#payment-available-advance');
+  function updateAdvanceNotice() {
+    const bill = context.records.bills.find((row) => row.id === f.elements.bill_id.value);
+    const advances = supplierAdvancesFor(bill);
+    notice.hidden = !advances.length;
+    if (!advances.length) return;
+    const total = advances.reduce((sum, payment) => sum + Number(payment.unallocated), 0);
+    notice.innerHTML = `<strong>Supplier advance available · ${money(total)}</strong>
+      <p>Review the advance before recording another payment for this bill.</p>
+      <button type="button" class="btn secondary" data-review-supplier-advance="${e(bill.id)}">Review advances</button>`;
+    notice.querySelector('button').onclick = () => reviewSupplierAdvances(bill.id);
+  }
   const update = () => {
     const previous = f.elements.bill_id.value || billId;
     const bs = context.records.bills.filter(
@@ -2687,9 +3218,47 @@ function paymentEditor(billId, advanceProject) {
             `<option value="${b.id}" ${b.id === previous ? 'selected' : ''}>${e(b.number)} · ${money(b.outstanding)} due</option>`,
         )
         .join('');
+    updateAdvanceNotice();
   };
   ['party_id', 'project_id', 'direction'].forEach((k) => (f.elements[k].onchange = update));
+  f.elements.bill_id.onchange = updateAdvanceNotice;
   update();
+}
+function reviewSupplierAdvances(billId) {
+  const bill = context.records.bills.find((row) => row.id === billId);
+  const advances = supplierAdvancesFor(bill).sort((a, b) =>
+    date(a.payment_date).localeCompare(date(b.payment_date)),
+  );
+  if (!advances.length) return context.toast('No available supplier advances match this bill.');
+  const maximum = (payment) => Math.min(Number(bill.outstanding), Number(payment.unallocated));
+  const form = formModal(
+    'Review supplier advances · ' + e(bill.number),
+    `<p class="summary-note wide">${e(partyName(bill.party_id))} · ${e(projectName(bill.project_id))}<br><strong>Bill outstanding ${money(bill.outstanding)}</strong></p>` +
+      select(
+        'payment_id',
+        'Supplier advance',
+        advances.map((payment) => [
+          payment.id,
+          `${payment.reference} · ${date(payment.payment_date)} · ${money(payment.unallocated)} available`,
+        ]),
+      ) +
+      field(
+        'amount',
+        'Amount to allocate (NPR)',
+        'number',
+        maximum(advances[0]),
+        `min="0.01" max="${maximum(advances[0])}" step="0.01"`,
+      ) +
+      '<p class="accounts-note wide">Allocating this advance reduces the outstanding bill balance using the recorded payment.</p>',
+    (body) => context.api('commerce/allocations', 'POST', { ...body, bill_id: bill.id }),
+    'Allocate advance',
+  );
+  form.elements.payment_id.onchange = () => {
+    const payment = advances.find((row) => row.id === form.elements.payment_id.value);
+    const limit = maximum(payment);
+    form.elements.amount.max = String(limit);
+    form.elements.amount.value = String(limit);
+  };
 }
 function allocateEditor(id) {
   const p = context.records.payments.find((p) => p.id === id),
@@ -2866,6 +3435,133 @@ function billDetail(id) {
     ?.addEventListener('click', () => billEditor(b.type, id));
   document.querySelector('#review-draft-bill')?.addEventListener('click', () => postBillEditor(id));
 }
+function bindAccountMenus(navigation) {
+  for (const group of navigation.querySelectorAll('.account-tab-group')) {
+    const trigger = group.querySelector('summary');
+    const menu = group.querySelector('.account-tab-menu');
+    let hoverOpened = false;
+    let hovered = false;
+    group.addEventListener('pointermove', (event) => {
+      if (event.pointerType !== 'mouse' || hovered) return;
+      hovered = true;
+      if (group.open) return;
+      const focusedMenu = document.activeElement?.closest('.account-tab-menu');
+      if (focusedMenu && focusedMenu !== menu) return;
+      hoverOpened = true;
+      group.open = true;
+    });
+    group.addEventListener('pointerleave', () => {
+      hovered = false;
+      if (hoverOpened && !menu.contains(document.activeElement)) group.open = false;
+    });
+    trigger.addEventListener('click', (event) => {
+      if (hoverOpened && group.open) {
+        event.preventDefault();
+        hoverOpened = false;
+      }
+    });
+    group.addEventListener('toggle', () => {
+      if (!group.open) {
+        hoverOpened = false;
+        return;
+      }
+      menu.style.removeProperty('--accounts-menu-shift');
+      const overflow =
+        menu.getBoundingClientRect().right - navigation.getBoundingClientRect().right;
+      if (overflow > 0) menu.style.setProperty('--accounts-menu-shift', `${-overflow}px`);
+    });
+    group.addEventListener('focusout', (event) => {
+      if (event.relatedTarget && !group.contains(event.relatedTarget)) group.open = false;
+    });
+    group.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || !group.open) return;
+      event.preventDefault();
+      group.open = false;
+      trigger.focus();
+    });
+  }
+  navigation.closest('.layout')?.addEventListener('pointerdown', (event) => {
+    if (!navigation.contains(event.target)) {
+      const openGroup = navigation.querySelector('.account-tab-group[open]');
+      if (openGroup) openGroup.open = false;
+    }
+  });
+}
+
+function bindSavedAccountsViews() {
+  const menu = document.querySelector('#accounts-saved-views');
+  if (!menu) return;
+  const form = menu.querySelector('form');
+  const trigger = menu.querySelector('summary');
+  const render = () => {
+    context.render();
+    document.querySelector('#accounts-saved-views > summary')?.focus({ preventScroll: true });
+  };
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    const name = form.elements.name.value.trim();
+    const views = readSavedAccountsViews(context.user.id);
+    const duplicate = views.some((view) => view.name.toLowerCase() === name.toLowerCase());
+    if (!name || duplicate) {
+      const error = form.querySelector('[role="alert"]');
+      error.textContent = duplicate ? 'A view already uses this name.' : 'Enter a view name.';
+      error.hidden = false;
+      form.elements.name.focus();
+      return;
+    }
+    const view = {
+      name,
+      section,
+      query,
+      layout: accountsLayout,
+      projectId: projectFilter,
+      partyId: partyFilter,
+      bankId: bankSelection,
+      customerId: customerSelection,
+      from: accountFrom,
+      to: accountTo,
+      datePreset: accountDatePreset,
+      paymentView,
+      purchaseDueWindow,
+      ...(document.querySelector('#ledger-period-from')
+        ? { ledgerDates: [ledgerFrom, ledgerTo], ledgerAccount }
+        : {}),
+      ...(section === 'Tax & statutory reports' ? { taxDates: [taxFrom, taxTo] } : {}),
+      ...(section === 'Bank reconciliation' ? { bankFilter } : {}),
+      ...(section === 'Financial year' ? { financialYear } : {}),
+    };
+    if (saveAccountsViews([...views, view])) {
+      render();
+      context.toast('Saved view added');
+    }
+  };
+  menu.querySelectorAll('[data-open-accounts-view]').forEach((button) => {
+    button.onclick = () => {
+      if (openSavedAccountsView(savedAccountsViews[button.dataset.openAccountsView])) render();
+    };
+  });
+  menu.querySelectorAll('[data-remove-accounts-view]').forEach((button) => {
+    button.onclick = () => {
+      const { name } = savedAccountsViews[button.dataset.removeAccountsView];
+      if (
+        saveAccountsViews(
+          readSavedAccountsViews(context.user.id).filter((view) => view.name !== name),
+        )
+      )
+        render();
+    };
+  });
+  menu.onkeydown = (event) => {
+    if (event.key !== 'Escape' || !menu.open) return;
+    event.stopPropagation();
+    menu.open = false;
+    trigger.focus();
+  };
+  menu.closest('.layout')?.addEventListener('pointerdown', (event) => {
+    if (!menu.contains(event.target)) menu.open = false;
+  });
+}
+
 export function bindCommerce() {
   clearInterval(receiptPoll);
   if (context)
@@ -2898,7 +3594,7 @@ export function bindCommerce() {
           ),
         ) +
         field('amount', 'Amount (NPR)', 'number', '', 'min="0.01" step="0.01"') +
-        '<label class="field wide">Description / purpose<textarea name="description" rows="3" maxlength="1000" required></textarea></label><p class="accounts-note wide">This is submitted as Pending. A different user with expense-approval permission must approve or reject it.</p>',
+        '<label class="field wide">Description / purpose<textarea name="description" rows="3" maxlength="1000" required></textarea></label><p class="accounts-note wide">This is submitted as Pending. An authorized reviewer must approve or reject it.</p>',
       (body) => context.api('expenses', 'POST', body),
       'Submit for approval',
     );
@@ -2918,7 +3614,7 @@ export function bindCommerce() {
       if (!expense) return context.toast('Expense is no longer available. Refresh the register.');
       formModal(
         `${status} expense`,
-        `<div class="summary-note wide"><strong>${e(expense.category)} · ${money(expense.amount)}</strong><br>${e(expense.description)}<br>${e(projectName(expense.project_id))}</div><label class="field wide">${status === 'Rejected' ? 'Rejection reason' : 'Approval note'}<textarea name="note" rows="3" maxlength="1000" ${status === 'Rejected' ? 'required' : ''}></textarea></label><p class="accounts-note wide">The submitter cannot review their own expense. The decision, reviewer and time are retained.</p>`,
+        `<div class="summary-note wide"><strong>${e(expense.category)} · ${money(expense.amount)}</strong><br>${e(expense.description)}<br>${e(projectName(expense.project_id))}</div><label class="field wide">${status === 'Rejected' ? 'Rejection reason' : 'Approval note'}<textarea name="note" rows="3" maxlength="1000" ${status === 'Rejected' ? 'required' : ''}></textarea></label><p class="accounts-note wide">The decision, reviewer and time are retained.</p>`,
         (body) => context.api('expenses/' + id, 'PATCH', { status, note: body.note || '' }),
         status,
       );
@@ -2927,22 +3623,31 @@ export function bindCommerce() {
   document
     .querySelectorAll('[data-refresh-receipts]')
     .forEach((b) => (b.onclick = () => context.refresh()));
-  const heading = document.querySelector('.accounts-heading');
-  if (heading && context.api)
+  const navigation = document.querySelector('#accounts-navigation');
+  if (navigation && context.api)
     receiptPoll = setInterval(async () => {
-      if (!heading.isConnected) {
+      if (!navigation.isConnected) {
         clearInterval(receiptPoll);
         return;
       }
       if (
         document.hidden ||
         document.querySelector('.modal') ||
+        navigation.querySelector('details[open]') ||
+        document.querySelector('#accounts-saved-views[open]') ||
         document.activeElement?.matches('input,textarea,select')
       )
         return;
       try {
         const updated = await context.api('commerce');
-        if (!heading.isConnected || document.querySelector('.modal')) return;
+        if (
+          !navigation.isConnected ||
+          document.querySelector('.modal') ||
+          navigation.querySelector('details[open]') ||
+          document.querySelector('#accounts-saved-views[open]') ||
+          document.activeElement?.closest('#accounts-filter-panel')
+        )
+          return;
         if (
           JSON.stringify(updated.received_po_queue || []) !==
             JSON.stringify(context.records.received_po_queue || []) ||
@@ -2958,7 +3663,7 @@ export function bindCommerce() {
   document.querySelectorAll('[data-account-receipts]').forEach(
     (b) =>
       (b.onclick = () => {
-        section = 'Received POs';
+        selectAccountSection('Received POs');
         context.render();
       }),
   );
@@ -3005,7 +3710,7 @@ export function bindCommerce() {
           );
           if (button) button.click();
           else {
-            section = 'Purchases';
+            selectAccountSection('Purchases');
             context.render();
           }
         });
@@ -3014,14 +3719,120 @@ export function bindCommerce() {
   document.querySelector('#accounts-section-picker')?.addEventListener('change', (event) => {
     selectAccountSection(event.target.value);
     context.render();
+    document.querySelector('#accounts-section-picker')?.focus({ preventScroll: true });
   });
   document.querySelectorAll('[data-account-tab]').forEach(
     (b) =>
       (b.onclick = () => {
         selectAccountSection(b.dataset.accountTab);
         context.render();
+        document
+          .querySelector(
+            '.account-tab-group summary.active, [data-account-tab="Overview"][aria-current]',
+          )
+          ?.focus({ preventScroll: true });
       }),
   );
+  if (navigation) bindAccountMenus(navigation);
+  bindSavedAccountsViews();
+  const layoutButtons = document.querySelectorAll('[data-accounts-layout]');
+  for (const button of layoutButtons) {
+    button.onclick = () => {
+      accountsLayout = button.dataset.accountsLayout;
+      document.querySelector('#accounts-records').dataset.accountsView = accountsLayout;
+      for (const choice of layoutButtons)
+        choice.setAttribute('aria-pressed', String(choice === button));
+      rememberAccountsView(context.user, context.records);
+    };
+  }
+  const filterToggle = document.querySelector('#accounts-filter-toggle');
+  if (filterToggle) {
+    const panel = document.querySelector('#accounts-filter-panel');
+    const showFilters = (open) => {
+      filtersOpen = open;
+      filterToggle.setAttribute('aria-expanded', String(open));
+      panel.hidden = !open;
+    };
+    filterToggle.onclick = () => showFilters(!filtersOpen);
+    panel.onkeydown = (event) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.stopPropagation();
+      showFilters(false);
+      filterToggle.focus();
+    };
+  }
+  document.querySelectorAll('[data-account-stat]').forEach((button) => {
+    button.onclick = () => {
+      const action = button.dataset.accountStat;
+      const paid = action === 'paid';
+      selectAccountSection(paid ? 'Payments' : 'Purchases');
+      if (paid) paymentView = 'posted-outgoing';
+      else purchaseDueWindow = action;
+      context.render();
+      const focus = filtersOpen
+        ? paid
+          ? '#accounts-payment-view'
+          : '#accounts-purchase-due'
+        : '#accounts-filter-toggle';
+      document.querySelector(focus)?.focus({ preventScroll: true });
+    };
+  });
+  const yearForm = document.querySelector('#financial-year-form');
+  if (yearForm) {
+    yearForm.onsubmit = (event) => {
+      event.preventDefault();
+      const { bsYear, from, to } = yearForm.elements;
+      if (to.valueAsNumber <= from.valueAsNumber) {
+        const error = yearForm.querySelector('[role="alert"]');
+        error.textContent = 'Choose a closing date after the start date.';
+        error.hidden = false;
+        to.focus();
+        return;
+      }
+      financialYear = { bsYear: bsYear.value, from: from.value, to: to.value };
+      context.render();
+      document.querySelector('#year-closing-title')?.focus();
+    };
+  }
+  document.querySelector('#accounts-payment-view')?.addEventListener('change', (event) => {
+    paymentView = event.target.value;
+    context.render();
+    document.querySelector('#accounts-payment-view')?.focus({ preventScroll: true });
+  });
+  document.querySelector('#accounts-purchase-due')?.addEventListener('change', (event) => {
+    purchaseDueWindow = event.target.value;
+    context.render();
+    document.querySelector('#accounts-purchase-due')?.focus({ preventScroll: true });
+  });
+  const dates = document.querySelector('#accounts-date-filter');
+  if (dates) {
+    const applyDates = (from, to, focus, preset = '') => {
+      accountFrom = from;
+      accountTo = to;
+      accountDatePreset = preset;
+      context.render();
+      document.querySelector(focus)?.focus({ preventScroll: true });
+    };
+    dates.onsubmit = (event) => {
+      event.preventDefault();
+      const from = dates.elements.from.value;
+      const to = dates.elements.to.value;
+      if (from && to && from > to) {
+        const error = dates.querySelector('[role="alert"]');
+        error.textContent = 'Choose a through date on or after the from date.';
+        error.hidden = false;
+        dates.elements.to.focus();
+        return;
+      }
+      applyDates(from, to, '#accounts-date-filter button[type="submit"]');
+    };
+    dates.querySelector('#accounts-this-month').onclick = () => {
+      applyDates(...currentMonthDates(), '#accounts-this-month', 'this-month');
+    };
+    dates.querySelector('#accounts-all-dates').onclick = () => {
+      applyDates('', '', '#accounts-all-dates');
+    };
+  }
   document.querySelector('#new-ledger-account')?.addEventListener('click', ledgerAccountEditor);
   document.querySelector('#new-journal')?.addEventListener('click', journalEditor);
   document
@@ -3223,7 +4034,7 @@ export function bindCommerce() {
     (b) =>
       (b.onclick = () => {
         partyFilter = b.dataset.partyLedger;
-        section = 'Party ledger';
+        selectAccountSection('Party ledger');
         context.render();
       }),
   );
@@ -3240,6 +4051,9 @@ export function bindCommerce() {
   document
     .querySelectorAll('[data-bill-pay]')
     .forEach((b) => (b.onclick = () => paymentEditor(b.dataset.billPay)));
+  document.querySelectorAll('[data-review-supplier-advance]').forEach((button) => {
+    button.onclick = () => reviewSupplierAdvances(button.dataset.reviewSupplierAdvance);
+  });
   document
     .querySelectorAll('[data-account-void]')
     .forEach((b) => (b.onclick = () => voidEditor(...b.dataset.accountVoid.split(':'))));
@@ -3264,12 +4078,14 @@ export function bindCommerce() {
     pf.onchange = (ev) => {
       projectFilter = ev.target.value;
       context.render();
+      document.querySelector('#accounts-project')?.focus({ preventScroll: true });
     };
   const party = document.querySelector('#accounts-party');
   if (party)
     party.onchange = (ev) => {
       partyFilter = ev.target.value;
       context.render();
+      document.querySelector('#accounts-party')?.focus({ preventScroll: true });
     };
   const exp = document.querySelector('#accounts-export');
   if (exp) exp.onclick = exportAccounts;
@@ -3582,16 +4398,15 @@ function exportAccounts() {
                 (!query || JSON.stringify(p).toLowerCase().includes(query.toLowerCase())),
             )
           : section === 'Payments'
-            ? visible(context.records.payments)
-            : section === 'Party ledger'
-              ? ledgerRows()
-              : visible(context.records.bills).filter((b) =>
-                  section === 'Purchases'
-                    ? b.type === 'Purchase'
-                    : section === 'Sales'
-                      ? b.type === 'Sale'
-                      : true,
-                );
+            ? visiblePayments()
+            : section === 'Purchases'
+              ? purchaseBills()
+              : section === 'Party ledger'
+                ? ledgerRows()
+                : (datedSections.includes(section)
+                    ? accountBills()
+                    : visible(context.records.bills)
+                  ).filter((b) => section !== 'Sales' || b.type === 'Sale');
   if (section === 'Site receipts')
     rows = visibleSiteReceipts().map((receipt) => ({
       reference: receipt.reference,
@@ -3775,7 +4590,7 @@ function reviewedExpensesView(kind) {
     equipment: [],
     projects: context.projects,
     can: context.can,
-    userId: context.user?.id,
+    user: context.user,
   });
 }
 

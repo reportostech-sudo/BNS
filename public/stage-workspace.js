@@ -1,4 +1,10 @@
-import { formatQuantity } from './ui-utils.js';
+import {
+  percent,
+  stagePackageModel,
+  stagePackagesPanel,
+} from './stage-packages.js?v=running-packages1';
+import { formatQuantity, statusBadge } from './ui-utils.js';
+import { latestRequestUpdate } from './procurement-ui.js?v=running-packages1';
 import { loadStageChat } from './stage-chat.js?v=stagephotos2';
 import { newSubmissionId } from './field-drafts.js?v=machineretry1';
 const e = (v) =>
@@ -46,6 +52,7 @@ export function stageWorkspaceTabs(can) {
       ? ['Discussion']
       : []),
     'Work',
+    'Work packages',
     ...([
       'create:equipment',
       'submit:equipment_logs',
@@ -60,6 +67,8 @@ export function stageWorkspaceTabs(can) {
       'record:material_use',
       'manage:material_use',
       'create:procurement',
+      'request:stock_use',
+      'issue:stock_use',
     ].some(can)
       ? ['Materials']
       : []),
@@ -69,6 +78,11 @@ export function stageWorkspaceTabs(can) {
 export async function loadStageWorkspace(ctx) {
   const { root, stage: m, project: p, can, api, modal, close, refresh, toast, day, money } = ctx;
   if (!root || m.project_id !== p.id) return;
+  const model = stagePackageModel(p, ctx.stages, ctx.workPackages || []);
+  const parentStage = model.parentStage(m);
+  const progress =
+    model.stageProgress.get(m.id)?.progress ?? model.progressFor(m)?.progress ?? m.progress;
+  const packageGroup = model.progressFor(m)?.is_group;
   const tabs = stageWorkspaceTabs(can),
     tab = tabs.includes(ctx.tab) ? ctx.tab : 'Overview',
     scope = (rs) => (rs || []).filter((r) => r.project_id === p.id && r.milestone_id === m.id),
@@ -76,7 +90,7 @@ export async function loadStageWorkspace(ctx) {
     workers = scope(ctx.labour.attendance),
     expenses = scope(ctx.data.expenses),
     requests = scope(ctx.procurement.requests);
-  root.innerHTML = `<div class="project-dashboard-page stage-workspace"><button class="linkbutton" id="stage-back">← Project timeline</button><div class="page-heading"><div><h1>${e(m.title)}</h1><p class="sub">${e(p.name)} · Stage workspace</p></div><strong class="badge">${e(m.progress)}% complete</strong></div><details class="stage-workspace-facts"><summary>Stage plan & details · ${date(m.start_date)} → ${date(m.end_date)}</summary><p>Target: ${e(m.target_working_days || 'Not set')} working days<br>Actual: ${date(m.actual_start) || 'Not started'} → ${date(m.actual_finish) || 'Not finished'}<br>${e(m.notes)}</p>${m.blocker_reason ? '<p class="form-error">Blocker: ' + e(m.blocker_reason) + ' · ' + e(m.blocker_owner) + '</p>' : ''}<div class="actions">${can('manage:timeline') ? '<button class="btn secondary" id="stage-plan">Edit plan / blockers</button>' : ''}</div></details><nav class="project-tabs" aria-label="Stage workspace tabs">${tabs.map((t) => '<button data-stage-tab="' + t + '" class="' + (t === tab ? 'active' : '') + '" aria-pressed="' + (t === tab) + '">' + t + '</button>').join('')}</nav><section id="stage-workspace-content" class="project-section" aria-live="polite"></section></div>`;
+  root.innerHTML = `<div class="project-dashboard-page stage-workspace"><button class="linkbutton" id="stage-back">← Project timeline</button><div class="page-heading"><div><h1>${e(m.title)}</h1><p class="sub">${e(p.name)} · ${parentStage ? `Work package under ${e(parentStage.title)}` : 'Main stage'}</p></div><strong class="badge">${percent(progress)} complete</strong></div><details class="stage-workspace-facts"><summary>Stage plan & details · ${date(m.start_date)} → ${date(m.end_date)}</summary><p>Target: ${e(m.target_working_days || 'Not set')} working days<br>Actual: ${date(m.actual_start) || 'Not started'} → ${date(m.actual_finish) || 'Not finished'}<br>${e(m.notes)}</p>${m.blocker_reason ? '<p class="form-error">Blocker: ' + e(m.blocker_reason) + ' · ' + e(m.blocker_owner) + '</p>' : ''}<div class="actions">${can('manage:timeline') ? '<button class="btn secondary" id="stage-plan">Edit plan / blockers</button>' : ''}</div></details><nav class="project-tabs" aria-label="Stage workspace tabs">${tabs.map((t) => '<button data-stage-tab="' + t + '" class="' + (t === tab ? 'active' : '') + '" aria-pressed="' + (t === tab) + '">' + t + '</button>').join('')}</nav><section id="stage-workspace-content" class="project-section" aria-live="polite"></section></div>`;
   root.querySelector('#stage-back').onclick = ctx.onBack;
   root.querySelector('#stage-plan')?.addEventListener('click', ctx.onPlan);
   root
@@ -116,7 +130,7 @@ export async function loadStageWorkspace(ctx) {
     };
   };
   if (tab === 'Overview') {
-    content.innerHTML = `<div class="actions">${can('manage:timeline') ? '<button class="btn" id="stage-progress">Update completion</button>' + (!m.actual_start && Number(m.progress) < 100 ? '<button class="btn secondary" id="stage-start">Start stage</button>' : '') : ''}</div><div class="project-metrics"><div class="project-metric"><small>Work reports</small><strong>${reports.length}</strong></div>${can('view:labour') ? '<div class="project-metric"><small>Workers recorded</small><strong>' + new Set(workers.filter((a) => a.status === 'Recorded').map((a) => a.worker_id)).size + '</strong></div>' : ''}${can('view:expenses') ? '<div class="project-metric"><small>Approved stage expenses</small><strong>' + e(money(expenses.filter((a) => a.status === 'Approved').reduce((n, a) => n + Number(a.amount), 0))) + '</strong></div>' : ''}</div><p class="accounts-note">Use the tabs to discuss work, record progress, mark attendance and track stage materials and expenses. Only explicitly linked records appear here; earlier untagged records remain in their original project sections.</p><details><summary>Stage change history · ${(m.history || []).length}</summary>${[
+    content.innerHTML = `<div class="actions">${can('manage:timeline') ? (packageGroup ? '' : '<button class="btn" id="stage-progress">Update completion</button>') + (!m.actual_start && Number(m.progress) < 100 ? '<button class="btn secondary" id="stage-start">Start stage</button>' : '') : ''}</div><div class="project-metrics"><div class="project-metric"><small>Work reports</small><strong>${reports.length}</strong></div>${can('view:labour') ? '<div class="project-metric"><small>Workers recorded</small><strong>' + new Set(workers.filter((a) => a.status === 'Recorded').map((a) => a.worker_id)).size + '</strong></div>' : ''}${can('view:expenses') ? '<div class="project-metric"><small>Approved stage expenses</small><strong>' + e(money(expenses.filter((a) => a.status === 'Approved').reduce((n, a) => n + Number(a.amount), 0))) + '</strong></div>' : ''}</div><p class="accounts-note">Use the tabs to discuss work, record progress, mark attendance and track stage materials and expenses. Only explicitly linked records appear here; earlier untagged records remain in their original project sections.</p><details><summary>Stage change history · ${(m.history || []).length}</summary>${[
       ...(m.history || []),
     ]
       .reverse()
@@ -138,26 +152,95 @@ export async function loadStageWorkspace(ctx) {
     content.querySelector('#stage-progress')?.addEventListener('click', ctx.onProgress);
     content.querySelector('#stage-start')?.addEventListener('click', ctx.onStart);
   }
+  if (tab === 'Work packages') {
+    const group = model.packageFor(m);
+    const packageIds = new Set(
+      group ? [group.id, ...model.descendants(group).map(({ pkg }) => pkg.id)] : [],
+    );
+    content.innerHTML =
+      stagePackagesPanel({ project: p, stage: m, model, can, day }) +
+      (ctx.renderPackageRecords?.(packageIds) || '');
+    const records = content.querySelector('.stage-package-records');
+    if (records) {
+      ctx.bindPackageRecords(records, packageIds);
+      enhance();
+    }
+    content
+      .querySelector('[data-stage-project-share]')
+      ?.addEventListener('click', ctx.onStageProjectShare);
+    content
+      .querySelector('[data-stage-package-setup]')
+      ?.addEventListener('click', ctx.onPackageSetup);
+    content.querySelector('[data-stage-package-add]')?.addEventListener('click', ctx.onAddPackage);
+    for (const button of content.querySelectorAll('[data-stage-package-open]'))
+      button.onclick = () => ctx.onOpenPackageStage(button.dataset.stagePackageOpen);
+    for (const button of content.querySelectorAll('[data-stage-package-plan]'))
+      button.onclick = () => ctx.onPlanPackage(button.dataset.stagePackagePlan);
+    for (const button of content.querySelectorAll('[data-stage-package-start]'))
+      button.onclick = () => ctx.onStartPackage(button.dataset.stagePackageStart);
+    for (const button of content.querySelectorAll('[data-stage-package-share]'))
+      button.onclick = () => ctx.onPackageShare(button.dataset.stagePackageShare);
+  }
   if (tab === 'Work') {
+    const canViewSiteReports = [
+      'create:daily_reports',
+      'verify:site_reports',
+      'approve:daily_reports',
+    ].some(can);
     content.innerHTML =
       (can('create:daily_reports')
-        ? '<button class="btn" id="stage-new-report">+ Daily work report</button>'
+        ? '<button class="btn" id="stage-new-report">Create daily report</button>'
         : '') +
-      grid(
-        ['Date / activity', 'Status', 'Work notes'],
-        reports
-          .sort((a, b) => date(b.report_date).localeCompare(date(a.report_date)))
-          .map((r) => [
-            date(r.report_date) +
-              '<br><button class="report-link" data-report="' +
-              e(r.id) +
-              '">' +
-              e(r.activity) +
-              '</button>',
-            e(r.status),
-            e(r.notes),
-          ]),
-      );
+      (canViewSiteReports
+        ? '<section data-stage-site-reports><h3>Daily Site Reports</h3><p>Loading stage reports…</p></section>'
+        : '') +
+      (reports.length
+        ? '<h3>Daily progress history</h3>' +
+          grid(
+            ['Date / activity', 'Status', 'Work notes'],
+            reports
+              .sort((a, b) => date(b.report_date).localeCompare(date(a.report_date)))
+              .map((r) => [
+                date(r.report_date) +
+                  '<br><button class="report-link" data-report="' +
+                  e(r.id) +
+                  '">' +
+                  e(r.activity) +
+                  '</button>',
+                e(r.status),
+                e(r.notes),
+              ]),
+          )
+        : '');
+    if (canViewSiteReports) {
+      const list = content.querySelector('[data-stage-site-reports]');
+      try {
+        const { records } = await api(
+          'site-report-builder?project_id=' +
+            encodeURIComponent(p.id) +
+            '&milestone_id=' +
+            encodeURIComponent(m.id),
+        );
+        if (!list.isConnected) return;
+        list.innerHTML =
+          '<h3>Daily Site Reports</h3>' +
+          grid(
+            ['Date', 'Status', 'Prepared by', 'Report'],
+            records.map((report) => [
+              date(report.report_date),
+              statusBadge(report.status, true),
+              e(report.created_by_name),
+              '<button type="button" class="linkbutton" data-stage-site-report="' +
+                e(report.id) +
+                '">Open report</button>',
+            ]),
+          );
+        for (const button of list.querySelectorAll('[data-stage-site-report]'))
+          button.onclick = () => ctx.onViewSiteReport(button.dataset.stageSiteReport);
+      } catch (error) {
+        if (list.isConnected) list.innerHTML = '<p class="form-error">' + e(error.message) + '</p>';
+      }
+    }
     content.querySelector('#stage-new-report')?.addEventListener('click', ctx.onReport);
     content
       .querySelectorAll('[data-report]')
@@ -334,13 +417,22 @@ export async function loadStageWorkspace(ctx) {
         use = materialAccess
           ? await api('projects/' + p.id + '/material-use')
           : { events: [], issues: [], can_record: false, can_return: false },
-        events = scope(use.events),
+        events = scope(use.events).sort((a, b) =>
+          String(b.reviewed_at || b.created_at || b.event_date).localeCompare(
+            String(a.reviewed_at || a.created_at || a.event_date),
+          ),
+        ),
+        storeRequests = scope(ctx.procurement.store_requests),
         orders = (ctx.procurement.purchase_orders || []).filter((o) =>
           requests.some((r) => r.id === o.request_id),
         ),
-        receipts = (ctx.procurement.goods_receipts || []).filter((r) =>
-          orders.some((o) => o.id === r.purchase_order_id),
-        );
+        receipts = (ctx.procurement.goods_receipts || [])
+          .filter((r) => orders.some((o) => o.id === r.purchase_order_id))
+          .sort((a, b) =>
+            String(b.received_at || b.receipt_date).localeCompare(
+              String(a.received_at || a.receipt_date),
+            ),
+          );
       if (!content.isConnected) return;
       content.innerHTML =
         '<div class="actions">' +
@@ -353,20 +445,39 @@ export async function loadStageWorkspace(ctx) {
         '</div><p class="accounts-note">Requests, accepted deliveries and actual consumption are tracked separately. Record use against an existing issue slip so store stock is not deducted twice.</p><h3>Stage material requests</h3>' +
         grid(
           ['Request', 'Item / quantity', 'Required', 'Status'],
-          requests.map((r) => [
-            e(r.request_no),
-            e(r.item_description) + '<br>' + formatQuantity(r.quantity) + ' ' + e(r.unit),
-            date(r.required_date),
-            e(r.status),
-          ]),
+          requests
+            .sort((a, b) =>
+              String(latestRequestUpdate(b)).localeCompare(String(latestRequestUpdate(a))),
+            )
+            .map((r) => [
+              e(r.request_no),
+              e(r.item_description) + '<br>' + formatQuantity(r.quantity) + ' ' + e(r.unit),
+              date(r.required_date),
+              statusBadge(r.status, true),
+            ]),
         ) +
+        (storeRequests.length
+          ? '<h3>Stock requests for this stage</h3>' +
+            grid(
+              ['Request', 'Work / receiving team', 'Required', 'Status'],
+              storeRequests.map((request) => [
+                e(request.request_no),
+                e(request.purpose) + '<br>' + e(request.recipient),
+                date(request.required_date),
+                statusBadge(request.status, true),
+              ]),
+            )
+          : '') +
         '<h3>Accepted site receipts</h3>' +
         grid(
           ['Receipt', 'Date', 'Accepted / rejected'],
           receipts.map((r) => [
             e(r.grn_no),
             date(r.receipt_date),
-            formatQuantity(r.accepted_quantity) + ' / ' + formatQuantity(r.rejected_quantity),
+            formatQuantity(r.accepted_quantity) +
+              ' accepted · ' +
+              formatQuantity(r.rejected_quantity) +
+              ' rejected',
           ]),
         ) +
         '<h3>Stage material usage</h3>' +
@@ -379,7 +490,7 @@ export async function loadStageWorkspace(ctx) {
               e(issue?.material_name || 'Material') + '<br>' + e(issue?.reference),
               e(v.type) + ' · ' + formatQuantity(v.quantity) + ' ' + e(issue?.unit),
               e(v.note),
-              e(v.status),
+              statusBadge(v.status, true),
             ];
           }),
         );
@@ -438,7 +549,7 @@ export async function loadStageWorkspace(ctx) {
             '</select></label>' +
             field('quantity', 'Quantity', 'number', '', 'min="0.000001" step="0.000001"') +
             field('event_date', 'Work date', 'date', day, 'max="' + day + '"') +
-            '<label class="field wide">Work location / reason<textarea name="note" maxlength="1000" required></textarea></label><p class="accounts-note wide">Waste requires independent review. Record a return only when goods have physically returned to the store.</p>',
+            '<label class="field wide">Work location / reason<textarea name="note" maxlength="1000" required></textarea></label><p class="accounts-note wide">Waste requires review. Record a return only when goods have physically returned to the store.</p>',
           (body) =>
             api('projects/' + p.id + '/material-use', 'POST', {
               ...body,

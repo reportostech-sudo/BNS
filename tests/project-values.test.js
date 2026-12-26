@@ -58,6 +58,54 @@ test('project values are opt-in and redaction does not alter source records', ()
     100000,
   );
 });
+test('onboarded project carries its historical progress into the dashboard and portfolio', async () => {
+  const fields = {
+    name: 'Ongoing project',
+    code: 'ONBOARD-TEST',
+    type: 'Road',
+    province: 'Bagmati',
+    district: 'Kathmandu',
+    location: 'Site',
+    client: 'Client',
+    manager: 'Project Manager',
+    budget: '1000',
+    start_date: '2025-01-01',
+    end_date: '2027-12-01',
+    opening_date: '2025-06-01',
+    opening_percent: '30',
+    opening_scope: 'remaining',
+    opening_work: 'Site clearance completed',
+  };
+  assert.equal(
+    (await req('projects', 'POST', { ...fields, opening_date: '2025-02-30' })).status,
+    400,
+  );
+  const created = await req('projects', 'POST', fields);
+  assert.equal(created.status, 201);
+  const projectId = created.data.id;
+  assert.equal(created.data.progress, 30);
+  const readProgress = async () =>
+    (await req('data?include=projects')).data.projects.find((row) => row.id === projectId);
+  assert.equal((await readProgress()).opening_progress.completed_work, fields.opening_work);
+  const work = await req('timeline', 'POST', {
+    project_id: projectId,
+    title: 'Remaining work',
+    start_date: '2025-06-02',
+    end_date: '2027-12-01',
+    progress: 20,
+    weight: 1,
+    planned_cost: 0,
+  });
+  assert.equal(work.status, 201);
+  assert.equal((await readProgress()).progress, 44);
+  assert.equal((await req('portfolio')).data.rows.find((row) => row.id === projectId).progress, 44);
+  const updated = await req('projects/' + projectId + '/opening-progress', 'PATCH', {
+    ...fields,
+    opening_percent: '25',
+  });
+  assert.equal(updated.status, 200);
+  assert.equal((await readProgress()).progress, 40);
+});
 test('admin can grant and revoke contract visibility for a manager without changing project assignments', async () => {
   const ps = (await req('data')).data.projects,
     baseUser = {

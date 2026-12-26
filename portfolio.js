@@ -1,5 +1,5 @@
 import { can } from './access.js';
-import { calculatePackageProgress } from './package-progress.js';
+import { calculateProjectProgress } from './package-progress.js';
 
 const day = (value) => String(value || '').slice(0, 10);
 const fail = (message, status = 400) => {
@@ -23,8 +23,8 @@ export function summarizeProjects(projects, codes, stages, reports) {
     const localDay = new Intl.DateTimeFormat('en-CA', {
       timeZone: settings.time_zone || 'Asia/Kathmandu',
     }).format(new Date());
-    const progress = calculatePackageProgress(
-      p.id,
+    const progress = calculateProjectProgress(
+      p,
       packages.get(p.id) || [],
       schedule,
       localDay,
@@ -47,8 +47,8 @@ export function summarizeProjects(projects, codes, stages, reports) {
       manager: p.manager,
       local_day: localDay,
       settings,
-      progress: progress?.progress ?? p.progress,
-      planned: progress?.planned ?? p.planned,
+      progress: progress.progress,
+      planned: progress.planned,
       next: next ? { id: next.id, title: next.title, end_date: day(next.end_date) } : null,
       baseline,
       finish,
@@ -102,7 +102,7 @@ export function createPortfolio({ pool, records, attention, costControl }) {
         pool
           ? pool
               .query(
-                'SELECT id,project_id,cost_code_id,title,start_date,end_date,baseline_end,work_calendar,progress FROM project_milestones WHERE project_id=ANY($1::uuid[])',
+                'SELECT id,project_id,cost_code_id,title,start_date,end_date,baseline_end,work_calendar,weight,progress,project_share FROM project_milestones WHERE project_id=ANY($1::uuid[])',
                 [ids],
               )
               .then((r) => r.rows)

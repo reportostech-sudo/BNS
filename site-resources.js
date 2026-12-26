@@ -1,5 +1,16 @@
+import { workStageCatalogue } from './work-stage-catalogue.js';
+import { workStageComplete, workStageOptions } from './public/work-stage-selection.js';
+import { canReviewSubmission } from './public/review-access.js';
 import { submissionReference } from './submission-reference.js';
 import { maintenanceAction } from './equipment-maintenance.js';
+import {
+  canManageInsurance,
+  canReportInsurance,
+  insuranceClaimForUser,
+  insuranceClaimUpdate,
+  insuranceFieldUser,
+  newInsuranceClaim,
+} from './equipment-insurance.js';
 import { validateFuelInvoice } from './fuel-invoice.js';
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
@@ -29,7 +40,7 @@ const day = (v) => {
     fail('Enter a valid date');
   return v;
 };
-const stockEffect = {
+export const stockEffect = {
   Receipt: 1,
   Issue: -1,
   Return: 1,
@@ -62,6 +73,7 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
   memory.equipment_requests ??= [];
   memory.equipment_fuel_requests ??= [];
   memory.equipment_maintenance_requests ??= [];
+  memory.equipment_insurance_claims ??= [];
   let queue = Promise.resolve();
   const local = !pool && process.env.COMMERCE_EPHEMERAL !== 'true';
   if (local)
@@ -84,6 +96,7 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
         'equipment_requests',
         'equipment_fuel_requests',
         'equipment_maintenance_requests',
+        'equipment_insurance_claims',
       ])
         if (saved[key]) {
           memory[key] = saved[key];
@@ -111,6 +124,7 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
     equipment_requests: 'equipment_requests',
     equipment_fuel_requests: 'equipment_fuel_requests',
     equipment_maintenance_requests: 'equipment_maintenance_requests',
+    equipment_insurance_claims: 'equipment_insurance_claims',
     equipment_expense_reviews: 'equipment_expense_reviews',
   };
   const rows = async (kind, db = pool) =>
@@ -134,6 +148,11 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
             'request_date',
             'fulfilled_date',
             'completed_date',
+            'incident_date',
+            'filing_deadline',
+            'follow_up_date',
+            'submitted_date',
+            'settled_date',
           ])
             if (r[k] instanceof Date) r[k] = r[k].toISOString().slice(0, 10);
           return r;
@@ -155,6 +174,7 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
         equipment_requests: memory.equipment_requests,
         equipment_fuel_requests: memory.equipment_fuel_requests,
         equipment_maintenance_requests: memory.equipment_maintenance_requests,
+        equipment_insurance_claims: memory.equipment_insurance_claims,
       }),
     );
     await rename(
@@ -215,6 +235,7 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
       equipment_requests: memory.equipment_requests,
       equipment_fuel_requests: memory.equipment_fuel_requests,
       equipment_maintenance_requests: memory.equipment_maintenance_requests,
+      equipment_insurance_claims: memory.equipment_insurance_claims,
     });
     try {
       const result = await fn();
@@ -242,24 +263,28 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
     });
   }
   const stageRows = async (db = pool) => (await rows('project_milestones', db)) || [];
-  const running = (stages, day) =>
-    stages.filter(
-      (m) =>
-        m.actual_start && m.actual_start <= day && (!m.actual_finish || m.actual_finish >= day),
-    );
   async function logStage(equipment, body, db) {
-    const stages = (await stageRows(db)).filter((m) => m.project_id === equipment.project_id),
-      chosen = body.milestone_id || equipment.assigned_milestone_id;
+    const stages = (await workStageCatalogue(db, memory)).filter(
+      (m) => m.project_id === equipment.project_id,
+    );
+    const assigned = stages.find(
+      (stage) => stage.id === equipment.assigned_milestone_id && !workStageComplete(stage),
+    );
+    const logDate = day(body.log_date);
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kathmandu' }).format(
+      new Date(),
+    );
+    const options = workStageOptions(stages, logDate, { historical: logDate < today });
+    const [active] = options.preferred;
+    const chosen = body.milestone_id || (options.preferred.length === 1 ? active.id : assigned?.id);
     if (chosen) {
       const stage = stages.find((m) => m.id === chosen);
       if (!stage) fail('Choose a stage from the equipment project');
       return { milestone_id: stage.id, stage_title: stage.title };
     }
-    const active = running(stages, day(body.log_date));
-    if (active.length > 1)
+    if (options.preferred.length > 1)
       fail('Several stages are running. Choose the stage for this equipment log.');
-    if (active.length === 1) return { milestone_id: active[0].id, stage_title: active[0].title };
-    if (stages.length) fail('Select the related project stage for this equipment log.');
+    if (options.stages.length) fail('Select the related project stage for this equipment log.');
     return { milestone_id: null, stage_title: '' };
   }
   async function data(user, allowed, db = pool) {
@@ -388,7 +413,7 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
                 unit: t.unit,
                 can_review:
                   l.status === 'Pending' &&
-                  l.created_by !== user.id &&
+                  canReviewSubmission(user, l.created_by) &&
                   allowed(t.source_project_id) &&
                   can(user, 'approve:transfer_losses'),
               };
@@ -405,27 +430,16 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
               unit: t.unit,
               can_review:
                 c.status === 'Pending' &&
-                c.created_by !== user.id &&
+                canReviewSubmission(user, c.created_by) &&
                 allowed(c.project_id) &&
                 can(user, 'approve:transfer_corrections'),
             };
           })
       : [];
     return {
-      equipment_stages: (await stageRows(db))
-        .filter((m) =>
-          fieldUser
-            ? allEquipment.some((x) => x.project_id === m.project_id)
-            : allowed(m.project_id),
-        )
-        .map((m) => ({
-          id: m.id,
-          project_id: m.project_id,
-          title: m.title,
-          progress: m.progress,
-          actual_start: m.actual_start,
-          actual_finish: m.actual_finish,
-        })),
+      equipment_stages: (await workStageCatalogue(db, memory)).filter((m) =>
+        fieldUser ? allEquipment.some((x) => x.project_id === m.project_id) : allowed(m.project_id),
+      ),
       material_transfer_corrections: transferCorrections,
       material_transfer_losses: transferLosses,
       material_use_events: ['create:materials', 'record:material_use', 'manage:material_use'].some(
@@ -447,7 +461,7 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
               ...r,
               can_review:
                 r.status === 'Pending' &&
-                r.submitted_by !== user.id &&
+                canReviewSubmission(user, r.submitted_by) &&
                 can(user, 'approve:stock_counts'),
             }))
         : [],
@@ -468,7 +482,7 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
           ...request,
           can_review:
             request.status === 'Pending' &&
-            request.requested_by !== user.id &&
+            canReviewSubmission(user, request.requested_by) &&
             can(user, 'allocate:equipment'),
         })),
       equipment_maintenance_requests: (await rows('equipment_maintenance_requests', db))
@@ -539,6 +553,12 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
         return safe;
       }),
       operators,
+      equipment_insurance_claims: canReportInsurance(user)
+        ? (await rows('equipment_insurance_claims', db))
+            .filter((r) => (fieldUser ? r.reported_by === user.id : allowed(r.project_id)))
+            .map((r) => insuranceClaimForUser(r, user))
+        : [],
+      can_report_insurance: canReportInsurance(user),
       can_manage_office_equipment: allowed(null) && can(user, 'create:equipment'),
       can_view_cost: costAccess,
     };
@@ -620,6 +640,55 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
       const parts = path.split('/'),
         kind = parts[3],
         id = parts[4];
+      if (kind === 'equipment-insurance-claims') {
+        const creating = method === 'POST' && parts.length === 4;
+        if (!creating && !(method === 'PATCH' && parts.length === 5 && id))
+          fail('Method not allowed', 405);
+        if (!(creating ? canReportInsurance(user) : canManageInsurance(user)))
+          fail('Insurance claim access denied', 403);
+        if (creating && typeof body.equipment_id !== 'string')
+          fail('Select a company vehicle or equipment');
+        const submission = creating ? submissionReference(body) : null;
+        return transaction(creating ? body.equipment_id : id, async (db) => {
+          const claims = await rows('equipment_insurance_claims', db);
+          if (creating) {
+            const prior = submission && claims.find((row) => row.id === submission.id);
+            if (prior) {
+              if (
+                prior.reported_by !== user.id ||
+                (!insuranceFieldUser(user) && !allowed(prior.project_id))
+              )
+                fail('Insurance claim not found', 404);
+              if (prior.submission_hash !== submission.hash)
+                fail('This incident submission was already used', 409);
+              return insuranceClaimForUser(prior, user);
+            }
+            const equipment = (await rows('equipment', db)).find(
+              (row) =>
+                row.id === body.equipment_id &&
+                row.ownership === 'In-house' &&
+                (insuranceFieldUser(user)
+                  ? row.assigned_user_id === user.id
+                  : allowed(row.project_id)),
+            );
+            if (!equipment) fail('Company vehicle or equipment not found', 404);
+            const claim = {
+              ...newInsuranceClaim(body, equipment, user),
+              id: submission?.id || randomUUID(),
+              submission_hash: submission?.hash ?? null,
+            };
+            await insert('equipment_insurance_claims', claim, db);
+            return insuranceClaimForUser(claim, user);
+          }
+          const claim = claims.find((row) => row.id === id && allowed(row.project_id));
+          if (!claim) fail('Insurance claim not found', 404);
+          if (Number(body.version) !== claim.version)
+            fail('This claim changed. Refresh the register and try again.', 409);
+          const changes = insuranceClaimUpdate(body, claim, user);
+          await patch('equipment_insurance_claims', id, changes, db);
+          return insuranceClaimForUser({ ...claim, ...changes }, user);
+        });
+      }
       if (
         ![
           'materials',
@@ -752,7 +821,7 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
             );
             if (!request) fail('Equipment request not found', 404);
             if (request.status !== 'Pending') fail('Equipment request is no longer pending', 409);
-            if (request.requested_by === user.id)
+            if (!canReviewSubmission(user, request.requested_by))
               fail('A different authorized user must allocate the machine', 403);
             if (Number(body.version) !== Number(request.version))
               fail('Equipment request changed. Refresh before deciding.', 409);
@@ -900,7 +969,7 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
             const count = (await rows('material_stock_counts', db)).find((r) => r.id === id);
             if (!count || !allowed(count.project_id)) fail('Stock count not found', 404);
             if (count.status !== 'Pending') fail('This stock count is no longer pending', 409);
-            if (count.submitted_by === user.id)
+            if (!canReviewSubmission(user, count.submitted_by))
               fail('A different authorized user must review this count', 409);
             if (Number(body.version) !== Number(count.version))
               fail('This stock count changed. Refresh before reviewing.', 409);
@@ -1109,15 +1178,17 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
               : existing?.project_id === projectId
                 ? existing.assigned_milestone_id
                 : null;
-            const projectStages = (await stageRows(db)).filter((m) => m.project_id === projectId);
+            const projectStages = (await workStageCatalogue(db, memory)).filter(
+              (m) => m.project_id === projectId,
+            );
             if (assignedStage && !projectStages.some((m) => m.id === assignedStage))
               fail('Choose an equipment stage from this project');
             if (!assignedStage) {
-              const active = running(
+              const { preferred } = workStageOptions(
                 projectStages,
                 new Date(Date.now() + 20700000).toISOString().slice(0, 10),
               );
-              if (active.length === 1) assignedStage = active[0].id;
+              if (preferred.length === 1) assignedStage = preferred[0].id;
             }
             const details = {
               assigned_milestone_id: assignedStage || null,
@@ -1176,7 +1247,7 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
             if (!log || !allowed(log.project_id)) fail('Equipment log not found', 404);
             if ((log.approval_status || 'Approved') !== 'Pending')
               fail('Only pending equipment logs can be reviewed', 409);
-            if (log.created_by === user.id)
+            if (!canReviewSubmission(user, log.created_by))
               fail('A submitter cannot approve their own equipment log', 403);
             if (!['Approved', 'Rejected'].includes(body.approval_status))
               fail('Select Approved or Rejected');
@@ -1256,13 +1327,15 @@ export async function createSiteResources({ pool, memory, persistUsers = async (
               assigned = equipment?.assigned_user_id === user.id;
             if (
               !request ||
-              (!allowed(request.project_id) && request.requested_by !== user.id && !assigned)
+              (!allowed(request.project_id) &&
+                canReviewSubmission(user, request.requested_by) &&
+                !assigned)
             )
               fail('Fuel request not found', 404);
             if (['Approved', 'Rejected'].includes(body.status)) {
               if (!can(user, 'approve:equipment_logs') || !allowed(request.project_id))
                 fail('Fuel approval access denied', 403);
-              if (body.status === 'Rejected' && request.requested_by === user.id)
+              if (body.status === 'Rejected' && !canReviewSubmission(user, request.requested_by))
                 fail('A requester cannot reject their own fuel request', 403);
               if (request.status !== 'Pending')
                 fail('Only pending fuel requests can be reviewed', 409);

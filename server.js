@@ -1,3 +1,4 @@
+import { canReviewSubmission } from './public/review-access.js';
 import { startGt06Listener } from './gt06-listener.js';
 import { createVehicleMonitoring } from './vehicle-monitoring.js';
 import { productionUpdate } from './production-updates.js';
@@ -34,6 +35,7 @@ import { purchaseOrderDocument } from './purchase-order-document.js';
 import { readReportMedia } from './report-media.js';
 import { createSiteResources } from './site-resources.js';
 import { createProjectControls } from './project-controls.js';
+import { projectOpeningProgress } from './project-opening-progress.js';
 import { createProcurement } from './procurement.js';
 import http from 'node:http';
 import { readFile, writeFile, mkdir, readdir } from 'node:fs/promises';
@@ -594,7 +596,8 @@ const server = http.createServer(
                   : url.pathname.startsWith('/api/site-resources/equipment-fuel-requests') ||
                       url.pathname.startsWith('/api/site-resources/equipment-maintenance-requests')
                     ? 4500000
-                    : url.pathname.startsWith('/api/daily_reports')
+                    : url.pathname.startsWith('/api/daily_reports') ||
+                        /^\/api\/site-report-builder\/[^/]+$/.test(url.pathname)
                       ? 29000000
                       : url.pathname === '/api/export'
                         ? 8000000
@@ -887,8 +890,12 @@ const server = http.createServer(
         if (url.pathname === '/api/ai/chat' && req.method === 'POST')
           return reply(200, await aiAssistant.chat(body, user, allowed));
         if (url.pathname.startsWith('/api/report-media/') && req.method === 'GET') {
-          const meta = await reportService.media(url.pathname.split('/')[3], allowed),
-            bytes = await readReportMedia(meta);
+          const id = url.pathname.split('/')[3];
+          const reportId = url.searchParams.get('site_report_id');
+          const meta = reportId
+            ? await siteReportBuilder.media(id, reportId, user, allowed)
+            : await reportService.media(id, allowed);
+          const bytes = await readReportMedia(meta);
           res.setHeader('Content-Type', meta.type);
           res.setHeader('Cache-Control', 'private, no-store');
           res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -1027,6 +1034,7 @@ const server = http.createServer(
                   ? {
                       project_id: url.searchParams.get('project_id') || '',
                       report_date: url.searchParams.get('report_date') || '',
+                      milestone_id: url.searchParams.get('milestone_id') || '',
                     }
                   : body,
               user,
@@ -1523,23 +1531,44 @@ const server = http.createServer(
             fail('Project access denied', 403);
           if (['daily_reports', 'expenses'].includes(table)) row.submitted_by = user.id;
           if (table === 'attendance') row.created_by = user.id;
-          await insert(table, row);
+          if (table === 'projects') row.opening_progress = projectOpeningProgress(body, row, user);
+          if (table === 'projects' && !live) await timelineService.saveLocalProject(row);
+          else await insert(table, row);
           if (live)
             await pool.query(
               'INSERT INTO audit_log(user_id,action,entity,entity_id) VALUES($1,$2,$3,$4)',
               [user.id, 'create', table, row.id],
             );
-          return reply(201, table === 'projects' ? projectForUser(user, row) : row);
+          return reply(
+            201,
+            table === 'projects'
+              ? projectForUser(user, {
+                  ...row,
+                  progress: row.opening_progress?.percent ?? row.progress,
+                })
+              : row,
+          );
         }
         if (req.method === 'PATCH' && id) {
           const row = (await all(table)).find((r) => r.id === id);
           if (!row) fail('Not found', 404);
           if (!allowed(row.project_id || row.id)) fail('Project access denied', 403);
+          if (
+            table === 'projects' &&
+            url.pathname === '/api/projects/' + id + '/opening-progress'
+          ) {
+            if (!can(user, 'create:projects') && !can(user, 'manage:timeline'))
+              fail('Project progress management access denied', 403);
+            const opening = projectOpeningProgress(body, row, user);
+            if (!opening) fail('Enter an opening percentage and date.');
+            await timelineService.updateOpeningProgress(row, opening, user);
+            return reply(200, { opening_progress: opening });
+          }
           let patch = {};
           if (['daily_reports', 'expenses'].includes(table)) {
             if (!can(user, 'approve:' + table)) fail('Approval access denied', 403);
             if (row.status !== 'Pending') fail('Record already reviewed', 409);
-            if (user.id && row.submitted_by === user.id)
+            if (user.id && !canReviewSubmission(user, row.submitted_by))
               fail('A different authorized user must review this record', 403);
             if (!['Approved', 'Rejected'].includes(body.status)) fail('Invalid status');
             patch.status = body.status;

@@ -87,7 +87,7 @@ export async function openReport({ id, api, modal, close, refresh, toast, projec
           )
           .join(
             '',
-          )}<label class="field wide">Site notes<textarea name="notes" maxlength="2000" rows="4">${e(r.notes)}</textarea></label>${reportMediaInput()}<p class="accounts-note wide">This creates a new revision with your name and the changed fields. Reviewed reports are locked. You cannot approve your own submission or latest update.</p></div><p class="form-error" id="report-edit-error" role="alert"></p><div class="modal-footer"><button class="btn">Save report revision</button></div></form>`,
+          )}<label class="field wide">Site notes<textarea name="notes" maxlength="2000" rows="4">${e(r.notes)}</textarea></label>${reportMediaInput()}<p class="accounts-note wide">This creates a new revision with your name and the changed fields. Reviewed reports are locked. Approval follows your review permissions.</p></div><p class="form-error" id="report-edit-error" role="alert"></p><div class="modal-footer"><button class="btn">Save report revision</button></div></form>`,
       );
       document.querySelector('#edit-report-form').onsubmit = async (ev) => {
         ev.preventDefault();

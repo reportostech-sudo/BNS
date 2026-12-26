@@ -1,3 +1,4 @@
+import { canReviewOwnSubmissions, canReviewSubmission } from './public/review-access.js';
 import { randomUUID } from 'node:crypto';
 import { can, canMonitorSiteAdvances, isHeadOfficeAccountant } from './access.js';
 import { submissionReference } from './submission-reference.js';
@@ -256,7 +257,8 @@ export function createSiteAdvances({ pool, memory }) {
         reviewer_name: names.get(advance.reviewer_id),
         issued_by_name: names.get(advance.issued_by),
         can_submit: advance.manager_id === user.id,
-        can_review: assignedReviewer(advance, user),
+        can_review:
+          assignedReviewer(advance, user) && canReviewSubmission(user, advance.manager_id),
         ...balances(advance, bills),
         claims: bills.map((claim) => ({
           ...safeClaim(claim),
@@ -277,7 +279,11 @@ export function createSiteAdvances({ pool, memory }) {
               .map(({ id, name }) => ({ id, name })),
             reviewers: users
               .filter((p) => eligibleReviewer(p, project.id))
-              .map(({ id, name }) => ({ id, name })),
+              .map((person) => ({
+                id: person.id,
+                name: person.name,
+                can_review_own: canReviewOwnSubmissions(person),
+              })),
           }))
         : [],
     };
@@ -309,7 +315,7 @@ export function createSiteAdvances({ pool, memory }) {
       manager_id === user.id
     )
       fail('Choose another active project manager assigned to this project.');
-    if (!eligibleReviewer(reviewer, project_id) || reviewer_id === manager_id)
+    if (!eligibleReviewer(reviewer, project_id) || !canReviewSubmission(reviewer, manager_id))
       fail('Choose an authorized Head Office reviewer for this project.');
     const row = {
       id: ref?.id || randomUUID(),
@@ -448,7 +454,7 @@ export function createSiteAdvances({ pool, memory }) {
   }
 
   async function review(db, advance, claim, body, user) {
-    if (!assignedReviewer(advance, user) || advance.manager_id === user.id)
+    if (!assignedReviewer(advance, user) || !canReviewSubmission(user, advance.manager_id))
       fail('Only the assigned Head Office reviewer can decide this bill.', 403);
     const status = body.status;
     if (!['Approved', 'Rejected'].includes(status)) fail('Choose approve or reject.');
@@ -487,7 +493,10 @@ export function createSiteAdvances({ pool, memory }) {
     if (typeof body.reviewer_id !== 'string' || !uuid.test(body.reviewer_id))
       fail('Choose an authorized Head Office reviewer.');
     const [reviewer] = await people(db, [body.reviewer_id]);
-    if (!eligibleReviewer(reviewer, advance.project_id) || reviewer.id === advance.manager_id)
+    if (
+      !eligibleReviewer(reviewer, advance.project_id) ||
+      !canReviewSubmission(reviewer, advance.manager_id)
+    )
       fail('Choose an authorized Head Office reviewer for this project.');
     if (reviewer.id !== advance.reviewer_id) {
       await patch(db, 'site_advances', advance, { reviewer_id: reviewer.id });
@@ -504,9 +513,9 @@ export function createSiteAdvances({ pool, memory }) {
           await pool.query(
             `SELECT c.id, a.project_id, c.payee, c.bill_reference, c.created_at
            FROM site_advance_claims c JOIN site_advances a ON a.id=c.advance_id
-           WHERE c.status='Pending' AND a.reviewer_id=$1 AND a.manager_id<>$1
+           WHERE c.status='Pending' AND a.reviewer_id=$1 AND ($3::boolean OR a.manager_id<>$1)
            AND ($2::uuid[] IS NULL OR a.project_id=ANY($2))`,
-            [user.id, scope === null ? null : [...scope]],
+            [user.id, scope === null ? null : [...scope], canReviewOwnSubmissions(user)],
           )
         ).rows;
       }
@@ -514,7 +523,7 @@ export function createSiteAdvances({ pool, memory }) {
         advances
           .filter(
             (row) =>
-              row.manager_id !== user.id &&
+              canReviewSubmission(user, row.manager_id) &&
               row.reviewer_id === user.id &&
               inScope(scope, row.project_id),
           )

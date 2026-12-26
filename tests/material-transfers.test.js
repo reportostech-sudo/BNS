@@ -33,6 +33,7 @@ test('drivers cannot access transfer directory or write records', async () => {
 test('materials page renders controlled transfer host for authorised store users', () => {
   const html = siteResourcesView({
     page: 'Materials',
+    materialSection: 'transfers',
     records: { materials: [], material_transactions: [] },
     projects: [],
     can: (p) => p === 'create:materials',

@@ -298,3 +298,62 @@ test('site advance reservations, independent review, and approved expense record
   assert.equal((await readBalance()).reviewer_id, headOffice.id);
   assert.equal((await request('site-advances', headOffice)).data.records[0].can_review, true);
 });
+
+test('a site advance manager can review their bill only when assigned and granted self-approval', async () => {
+  const admin = await login('advances-admin@test.example');
+  const {
+    data: {
+      projects: [project],
+    },
+  } = await request('data?include=projects', admin);
+  const input = {
+    name: 'Self reviewing site manager',
+    email: 'own-site-advances@test.example',
+    password,
+    role: 'project_manager',
+    project_ids: [project.id],
+    permissions: ['approve:site_advances'],
+  };
+  const created = await request('users', admin, 'POST', input);
+  assert.equal(created.status, 201);
+  const manager = await login(input.email);
+  const disbursement = {
+    project_id: project.id,
+    manager_id: manager.id,
+    reviewer_id: manager.id,
+    issued_on: '2025-01-02',
+    amount: '5000.00',
+    disbursement_reference: 'CASH-SELF-01',
+    submission_id: randomUUID(),
+  };
+  assert.equal((await request('site-advances', admin, 'POST', disbursement)).status, 400);
+  const grant = { ...input, permissions: ['approve:site_advances', 'approve:own_submissions'] };
+  const user = 'users/' + manager.id;
+  assert.equal((await request(user, admin, 'PATCH', grant)).status, 200);
+  const issued = await request('site-advances', admin, 'POST', disbursement);
+  assert.equal(issued.status, 201);
+  const claims = 'site-advances/' + issued.data.id + '/claims';
+  const made = await request(claims, manager, 'POST', {
+    expense_date: '2025-01-03',
+    amount: '500.00',
+    project_id: project.id,
+    category: 'Materials',
+    payee: 'Site Supplier',
+    bill_reference: 'SELF-INV-1',
+    description: 'Site work materials',
+    attachment: { name: 'invoice.pdf', data: receipt.toString('base64') },
+    submission_id: randomUUID(),
+  });
+  assert.equal(made.status, 201);
+  const claim = claims + '/' + made.data.id + '/review';
+  assert.equal((await request(user, admin, 'PATCH', input)).status, 200);
+  assert.equal((await request(claim, manager, 'PATCH', { status: 'Approved' })).status, 403);
+  assert.equal((await request(user, admin, 'PATCH', grant)).status, 200);
+  const approved = await request(claim, manager, 'PATCH', { status: 'Approved' });
+  assert.equal(approved.status, 200);
+  const records = (await request('site-advances', manager)).data.records;
+  assert.equal(
+    records.find((advance) => advance.id === issued.data.id).claims[0].reviewed_by,
+    manager.id,
+  );
+});

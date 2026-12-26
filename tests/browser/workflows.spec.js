@@ -34,6 +34,33 @@ async function openProjectSection(page, section) {
   }
 }
 
+async function openSiteReportSection(page, label) {
+  const editor = page.locator('#site-report-edit-form');
+  const picker = editor.getByRole('combobox', { name: 'Report section', exact: true });
+  if (await picker.isVisible()) await picker.selectOption({ label });
+  else await editor.getByRole('button', { name: label, exact: true }).click();
+}
+
+async function openAccountsSection(page, name) {
+  const picker = page.locator('#accounts-section-picker');
+  await expect(picker).toBeAttached();
+  if (await picker.isVisible()) {
+    await picker.selectOption(name);
+  } else {
+    const button = page.locator(`[data-account-tab="${name}"]`);
+    if (!(await button.isVisible()))
+      await button.locator('xpath=ancestor::details[1]/summary').click();
+    await button.click();
+  }
+}
+
+async function openAccountsFilters(page) {
+  const filters = page.getByRole('button', { name: /^Filters/ });
+  await expect(filters).toBeVisible();
+  if ((await filters.getAttribute('aria-expanded')) === 'false') await filters.click();
+  await expect(filters).toHaveAttribute('aria-expanded', 'true');
+}
+
 async function searchMachineRegister(page, query) {
   const register = page
     .locator('.card')
@@ -102,7 +129,239 @@ async function mutate(page, path, body) {
   return response.json();
 }
 
-test('Accounts and Suppliers show posted outgoing payments once, with project and party filters', async ({
+test('Accounts navigation opens section menus and shows only the relevant creation action', async ({
+  page,
+}) => {
+  await login(page);
+  await navigate(page, 'Accounts');
+  await expect(page.getByRole('heading', { name: 'Parties, bills & payments' })).toHaveCount(0);
+  const creationActions = page.locator('[data-account-add]');
+  await expect(creationActions).toHaveCount(0);
+  const filters = page.getByRole('button', { name: /^Filters/ });
+  const search = page.getByLabel('Search accounts', { exact: true });
+  await expect(filters).toHaveAttribute('aria-expanded', 'false');
+  await expect(search).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Export CSV', exact: true })).toBeVisible();
+  await openAccountsFilters(page);
+  await search.fill('review test');
+  await expect(filters.getByText('1', { exact: true })).toBeVisible();
+  await search.press('Escape');
+  await expect(filters).toBeFocused();
+  await expect(filters).toHaveAttribute('aria-expanded', 'false');
+  await expect(search).toBeHidden();
+  await openAccountsFilters(page);
+  await expect(search).toHaveValue('review test');
+  await search.clear();
+  await filters.click();
+  await expect(search).toBeHidden();
+
+  const nav = page.getByRole('navigation', { name: 'Accounts sections' });
+  if (await nav.isVisible()) {
+    const transactions = nav.locator('summary').filter({ hasText: 'Transactions' });
+    const purchases = nav.getByRole('button', { name: 'Purchases', exact: true });
+    const outside = page.locator('.breadcrumb');
+    await transactions.hover();
+    await expect(purchases).toBeVisible();
+    await purchases.hover();
+    await expect(purchases).toBeVisible();
+    await outside.hover();
+    await expect(purchases).toBeHidden();
+    await transactions.click();
+    await outside.hover();
+    await expect(purchases).toBeVisible();
+    await outside.click();
+    await expect(purchases).toBeHidden();
+    await transactions.focus();
+    await transactions.press('Enter');
+    await expect(purchases).toBeVisible();
+    await purchases.focus();
+    await purchases.press('Escape');
+    await expect(purchases).toBeHidden();
+    await expect(transactions).toBeFocused();
+  }
+
+  for (const [section, action] of [
+    ['Purchases', '+ Purchase bill'],
+    ['Sales', '+ Sales bill'],
+    ['Payments', '+ Payment / receipt'],
+    ['Parties', '+ Party'],
+    ['Suppliers', '+ Supplier'],
+    ['Customers', '+ Customer'],
+  ]) {
+    await openAccountsSection(page, section);
+    await expect(filters).toHaveAttribute('aria-expanded', 'false');
+    await expect(creationActions).toHaveCount(1);
+    await expect(creationActions).toHaveText(action);
+  }
+  await openAccountsSection(page, 'Bank accounts');
+  await expect(page.getByRole('button', { name: '+ Bank account', exact: true })).toBeVisible();
+  await expect(creationActions).toHaveCount(0);
+  await openAccountsSection(page, 'Financial year');
+  await expect(creationActions).toHaveCount(0);
+});
+
+test('Accounts switches between row and card views without resetting the register', async ({
+  page,
+}) => {
+  await login(page);
+  const {
+    projects: [project],
+  } = await (await page.request.get('/api/data?include=projects')).json();
+  const supplier = { id: randomUUID(), name: 'Register layout supplier', type: 'Supplier' };
+  await page.route('**/api/commerce', async (route) => {
+    const response = await route.fetch();
+    const records = await response.json();
+    records.parties.push(supplier);
+    for (let i = 1; i <= 27; i++) {
+      records.bills.push({
+        id: randomUUID(),
+        project_id: project.id,
+        party_id: supplier.id,
+        number: `LAYOUT-INVOICE-${i}`,
+        bill_date: '2026-12-01',
+        type: 'Purchase',
+        status: 'Posted',
+        total: '100.00',
+        settled: '0.00',
+        outstanding: '100.00',
+      });
+    }
+    records.fuel_expenses.push({
+      id: randomUUID(),
+      project_id: project.id,
+      equipment_name: 'Layout test excavator',
+      status: 'Fulfilled',
+      refill_amount: '100.00',
+    });
+    await route.fulfill({ response, json: records });
+  });
+  await navigate(page, 'Accounts');
+  await openAccountsSection(page, 'Purchases');
+  const views = page.getByRole('group', { name: 'Accounts view' });
+  const rows = views.getByRole('button', { name: 'Rows' });
+  const cards = views.getByRole('button', { name: 'Cards' });
+  await expect(page.viewportSize().width <= 750 ? cards : rows).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await rows.click();
+  await openAccountsFilters(page);
+  await page.getByLabel('Search accounts').fill('LAYOUT-INVOICE');
+  const first = page
+    .getByRole('row')
+    .filter({ has: page.getByText('LAYOUT-INVOICE-1', { exact: true }) });
+  const last = page
+    .getByRole('row')
+    .filter({ has: page.getByText('LAYOUT-INVOICE-27', { exact: true }) });
+  await expect(last).toBeHidden();
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await expect(last).toHaveCSS('display', 'table-row');
+  await cards.click();
+  await expect(cards).toHaveAttribute('aria-pressed', 'true');
+  await expect(last).toHaveCSS('display', 'grid');
+  await expect(first).toBeHidden();
+  await expect(page.getByLabel('Search accounts')).toHaveValue('LAYOUT-INVOICE');
+  await expect(last.getByRole('button', { name: 'View', exact: true })).toBeVisible();
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export CSV', exact: true }).click();
+  let csv = '';
+  for await (const chunk of await (await download).createReadStream()) csv += chunk.toString();
+  expect(csv).toMatch(/LAYOUT-INVOICE-1[\s\S]*LAYOUT-INVOICE-27/);
+
+  await openAccountsSection(page, 'Fuel expenses');
+  await openAccountsFilters(page);
+  await page.getByLabel('Search accounts').clear();
+  const expense = page.locator('.expense-review-card').filter({ hasText: 'Layout test excavator' });
+  await expect(expense).toBeVisible();
+  await expect(cards).toHaveAttribute('aria-pressed', 'true');
+  await rows.click();
+  await expect(expense).toHaveCSS('display', 'grid');
+  await cards.click();
+  await page.reload();
+  await expect(cards).toHaveAttribute('aria-pressed', 'true');
+  await expect(expense).toBeVisible();
+  await openAccountsSection(page, 'Financial year');
+  await expect(cards).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('Accounts saves, reopens and removes named views with a rolling month', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-24T08:00:00Z'));
+  await login(page);
+  const {
+    projects: [project],
+  } = await (await page.request.get('/api/data?include=projects')).json();
+  const supplier = { id: randomUUID(), name: 'Saved view supplier', type: 'Supplier' };
+  const customer = { id: randomUUID(), name: 'Saved view customer', type: 'Client' };
+  await page.route('**/api/commerce', async (route) => {
+    const response = await route.fetch();
+    const records = await response.json();
+    records.parties.push(supplier, customer);
+    const payment = (reference, payment_date, direction, party_id, unallocated) => ({
+      id: randomUUID(),
+      project_id: project.id,
+      party_id,
+      reference,
+      payment_date,
+      direction,
+      status: 'Posted',
+      method: 'Cash',
+      amount: '100.00',
+      unallocated,
+    });
+    records.payments.push(
+      payment('SAVED-DEC-ADVANCE', '2026-12-20', 'Paid', supplier.id, '100.00'),
+      payment('SAVED-JAN-ADVANCE', '2027-01-04', 'Paid', supplier.id, '100.00'),
+      payment('SAVED-JAN-ALLOCATED', '2027-01-04', 'Paid', supplier.id, '0.00'),
+      payment('SAVED-JAN-RECEIPT', '2027-01-05', 'Received', customer.id, '100.00'),
+    );
+    await route.fulfill({ response, json: records });
+  });
+  await navigate(page, 'Accounts');
+  await openAccountsSection(page, 'Payments');
+  await openAccountsFilters(page);
+  await page.getByLabel('Accounts project filter').selectOption(project.id);
+  await page.getByLabel('Payment view').selectOption('supplier-advances');
+  const dates = page.getByRole('form', { name: 'Accounts date range' });
+  await dates.getByRole('button', { name: 'This month' }).click();
+  const cards = page
+    .getByRole('group', { name: 'Accounts view' })
+    .getByRole('button', { name: 'Cards' });
+  await cards.click();
+  await expect(page.getByText('SAVED-DEC-ADVANCE', { exact: true })).toBeVisible();
+  const menu = page.locator('#accounts-saved-views');
+  const trigger = menu.locator('summary');
+  await trigger.click();
+  await menu.getByLabel('View name').fill('Unused advances this month');
+  await menu.getByRole('button', { name: 'Save current view' }).click();
+  await expect(page.getByText('Saved view added', { exact: true })).toBeVisible();
+
+  await openAccountsSection(page, 'Purchases');
+  await page
+    .getByRole('group', { name: 'Accounts view' })
+    .getByRole('button', { name: 'Rows' })
+    .click();
+  await page.clock.setFixedTime(new Date('2027-01-10T08:00:00Z'));
+  await page.reload();
+  await trigger.click();
+  await menu.getByRole('button', { name: /^Unused advances this month/ }).click();
+  await expect(cards).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByText('SAVED-JAN-ADVANCE', { exact: true })).toBeVisible();
+  await expect(page.getByText(/SAVED-(DEC-ADVANCE|JAN-ALLOCATED|JAN-RECEIPT)/)).toHaveCount(0);
+  await openAccountsFilters(page);
+  await expect(page.getByLabel('Accounts project filter')).toHaveValue(project.id);
+  await expect(page.getByLabel('Payment view')).toHaveValue('supplier-advances');
+  await expect(dates.getByLabel('From date')).toHaveValue('2027-01-01');
+  await expect(dates.getByLabel('Through date')).toHaveValue('2027-01-10');
+  await page.getByLabel('Payment view').selectOption('receipts');
+  await expect(page.getByText('SAVED-JAN-RECEIPT', { exact: true })).toBeVisible();
+  await expect(page.getByText('SAVED-JAN-ADVANCE', { exact: true })).toHaveCount(0);
+  await trigger.click();
+  await menu.getByRole('button', { name: 'Remove saved view Unused advances this month' }).click();
+  await trigger.click();
+  await expect(menu.getByRole('button', { name: /^Unused advances this month/ })).toHaveCount(0);
+});
+
+test('Accounts shows payment totals in Overview, Payments, and the supplier register', async ({
   page,
 }) => {
   await login(page);
@@ -138,7 +397,11 @@ test('Accounts and Suppliers show posted outgoing payments once, with project an
     });
     records.payments.push(
       { ...payment(project.id, supplier, '700.00'), allocated: '600.00', unallocated: '100.00' },
-      payment(project.id, supplier, '50.25'),
+      {
+        ...payment(project.id, supplier, '50.25'),
+        payment_date: '2026-12-14',
+        reference: 'Outside selected dates',
+      },
       payment(project.id, supplier, '9000.00', 'Voided'),
       payment(project.id, supplier, '300.00', 'Posted', 'Received'),
       payment(project.id, second, '200.00'),
@@ -147,16 +410,21 @@ test('Accounts and Suppliers show posted outgoing payments once, with project an
     await route.fulfill({ response, json: records });
   });
   await navigate(page, 'Accounts');
-  const total = page.locator('.accounts-stats .stat').filter({ hasText: 'Total paid' });
+  await openAccountsFilters(page);
+  const paymentSummary = page.locator('.accounts-balance-stats');
+  const total = paymentSummary.locator('.stat').filter({ hasText: 'Total paid' });
   await expect(total.locator('.accounts-value')).toHaveText('NPR 1,050.25');
   await page.getByLabel('Accounts project filter').selectOption(project.id);
   await expect(total.locator('.accounts-value')).toHaveText('NPR 950.25');
   await page.getByLabel('Accounts party filter').selectOption(supplier.id);
   await expect(total.locator('.accounts-value')).toHaveText('NPR 750.25');
 
-  const picker = page.locator('#accounts-section-picker');
-  if (await picker.isVisible()) await picker.selectOption('Suppliers');
-  else await page.getByRole('button', { name: 'Suppliers', exact: true }).click();
+  for (const name of ['Purchases', 'Sales', 'Trial balance']) {
+    await openAccountsSection(page, name);
+    await expect(paymentSummary).toHaveCount(0);
+  }
+
+  await openAccountsSection(page, 'Suppliers');
   const supplierRow = page.getByRole('row').filter({ hasText: supplier.name });
   await expect(page.getByRole('columnheader', { name: 'Total paid', exact: true })).toBeVisible();
   await expect(supplierRow.getByRole('cell', { name: 'NPR 750.25', exact: true })).toBeVisible();
@@ -170,8 +438,13 @@ test('Accounts and Suppliers show posted outgoing payments once, with project an
   );
   await expect(supplierRow.getByRole('button', { name: 'Ledger', exact: true })).toBeVisible();
 
-  if (await picker.isVisible()) await picker.selectOption('Payments');
-  else await page.getByRole('button', { name: 'Payments', exact: true }).click();
+  await openAccountsSection(page, 'Payments');
+  await expect(total.locator('.accounts-value')).toHaveText('NPR 750.25');
+  await expect(paymentSummary.locator('.stat-label')).toHaveText([
+    'Total paid',
+    'Unallocated paid',
+    'Unallocated received',
+  ]);
   const paymentRow = page
     .locator('.accounts-register-table tbody tr')
     .filter({ hasText: 'NPR 700' });
@@ -188,6 +461,301 @@ test('Accounts and Suppliers show posted outgoing payments once, with project an
     'block',
   );
   await expect(paymentRow.getByRole('button', { name: 'Allocate', exact: true })).toBeVisible();
+
+  await openAccountsSection(page, 'Overview');
+  await openAccountsFilters(page);
+  const dateForm = page.getByRole('form', { name: 'Accounts date range' });
+  await dateForm.getByLabel('From date').fill('2026-12-15');
+  await dateForm.getByLabel('Through date').fill('2026-12-15');
+  await dateForm.getByRole('button', { name: 'Apply dates' }).click();
+  await expect(total.locator('.accounts-value')).toHaveText(/NPR 700/);
+  await expect(page.getByText('Payment · Outside selected dates', { exact: true })).toHaveCount(0);
+  await page
+    .getByRole('button', { name: 'Total paid NPR 700. View posted outgoing payments' })
+    .click();
+  const filters = page.getByRole('button', { name: /^Filters/ });
+  await expect(filters).toHaveAttribute('aria-expanded', 'false');
+  await expect(filters.getByText('4', { exact: true })).toBeVisible();
+  await openAccountsFilters(page);
+  const scope = page.getByLabel('Payment view');
+  await expect(scope).toHaveValue('posted-outgoing');
+  await expect(page.getByLabel('Accounts project filter')).toHaveValue(project.id);
+  await expect(page.getByLabel('Accounts party filter')).toHaveValue(supplier.id);
+  await expect(dateForm.getByLabel('From date')).toHaveValue('2026-12-15');
+  await expect(dateForm.getByLabel('Through date')).toHaveValue('2026-12-15');
+  const paymentRows = page.locator('.accounts-register-table tbody tr');
+  await expect(paymentRows).toHaveCount(1);
+  await expect(paymentRows.first()).toContainText('NPR 700');
+  await filters.click();
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export CSV', exact: true }).click();
+  const csv = await (await download).createReadStream();
+  let text = '';
+  for await (const chunk of csv) text += chunk.toString();
+  expect(text).toContain('"700.00"');
+  expect(text).not.toMatch(/50\.25|9000\.00|300\.00/);
+
+  await openAccountsFilters(page);
+  await scope.selectOption('all');
+  await expect(paymentRows).toHaveCount(3);
+  await dateForm.getByRole('button', { name: 'All dates' }).click();
+  await expect(total.locator('.accounts-value')).toHaveText('NPR 750.25');
+});
+
+test('Accounts previews financial-year closing and opening balances at the cutoff', async ({
+  page,
+}) => {
+  await login(page);
+  const {
+    projects: [project],
+  } = await (await page.request.get('/api/data?include=projects')).json();
+  await page.route('**/api/commerce', async (route) => {
+    const response = await route.fetch();
+    const records = await response.json();
+    const cash = records.ledger_accounts.find((account) => account.system_key === 'cash').id;
+    const equity = records.ledger_accounts.find((account) => account.system_key === 'equity').id;
+    const revenue = records.ledger_accounts.find((account) => account.system_key === 'revenue').id;
+    records.journal_vouchers = [];
+    records.journal_lines = [];
+    function voucher(voucher_no, voucher_date, status, amount, creditAccount) {
+      const id = randomUUID();
+      records.journal_vouchers.push({
+        id,
+        project_id: project.id,
+        voucher_no,
+        voucher_date,
+        status,
+      });
+      records.journal_lines.push(
+        { voucher_id: id, account_id: cash, debit: amount, credit: '0.00' },
+        { voucher_id: id, account_id: creditAccount, debit: '0.00', credit: amount },
+      );
+    }
+    voucher('PRIOR-OPENING', '2025-07-16', 'Posted', '100.01', equity);
+    voucher('PRIOR-INCOME', '2025-07-16', 'Posted', '25.00', revenue);
+    voucher('ON-CLOSING', '2026-07-16', 'Posted', '300.25', revenue);
+    voucher('AFTER-CLOSING', '2026-07-17', 'Posted', '500.00', revenue);
+    records.journal_lines.at(-1).credit = '499.00';
+    voucher('VOIDED-ON-CLOSING', '2026-07-16', 'Voided', '600.00', revenue);
+    voucher('DRAFT-BEFORE-CLOSING', '2026-07-15', 'Draft', '900.00', revenue);
+    voucher('DRAFT-AFTER-CLOSING', '2026-07-17', 'Draft', '900.00', revenue);
+    records.bills = [
+      {
+        project_id: project.id,
+        number: 'DRAFT-PURCHASE',
+        type: 'Purchase',
+        bill_date: '2026-07-16',
+        status: 'Draft',
+      },
+    ];
+    records.accounting_adjustments = [];
+    await route.fulfill({ response, json: records });
+  });
+
+  await navigate(page, 'Accounts');
+  await openAccountsFilters(page);
+  await page.getByLabel('Accounts project filter').selectOption(project.id);
+  await openAccountsSection(page, 'Financial year');
+  const form = page.getByRole('form', { name: 'Financial year dates' });
+  await form.getByLabel('Starting BS year').fill('2082');
+  await form.getByLabel('Start date (AD)').fill('2025-07-17');
+  await form.getByLabel('Closing date (AD)').fill('2025-07-16');
+  await form.getByRole('button', { name: 'Preview year' }).click();
+  await expect(form.getByRole('alert')).toContainText(
+    'Choose a closing date after the start date.',
+  );
+  await form.getByLabel('Closing date (AD)').fill('2026-07-16');
+  await form.getByRole('button', { name: 'Preview year' }).click();
+  const closing = page.getByRole('region', { name: 'FY 2082/83 closing checklist' });
+  await expect(closing.getByText('Debits and credits balance', { exact: true })).toBeVisible();
+  await closing.getByText('2 drafts need review', { exact: true }).click();
+  await expect(closing.getByText(/DRAFT-BEFORE-CLOSING/)).toBeVisible();
+  await expect(closing.getByText(/DRAFT-PURCHASE/)).toBeVisible();
+  await expect(closing.getByText(/DRAFT-AFTER-CLOSING/)).toHaveCount(0);
+
+  const opening = page.getByRole('region', { name: 'Opening balance preview' });
+  await expect(opening.getByText(/Net result for this financial year/)).toContainText('NPR 300.25');
+  await expect(
+    opening.getByRole('row').filter({ hasText: 'Cash in hand' }).getByRole('cell'),
+  ).toHaveText([/Cash in hand/, 'NPR 425.26 Dr', 'NPR 425.26 Dr']);
+  await expect(
+    opening.getByRole('row').filter({ hasText: 'Construction revenue' }).getByRole('cell'),
+  ).toHaveText([/Construction revenue/, 'NPR 325.25 Cr', '—']);
+  await expect(
+    opening
+      .getByRole('row')
+      .filter({ hasText: 'Unclosed result for equity review' })
+      .getByRole('cell'),
+  ).toHaveText(['Unclosed result for equity review', '—', 'NPR 325.25 Cr']);
+
+  await form.getByLabel('Closing date (AD)').fill('2026-07-17');
+  await form.getByRole('button', { name: 'Preview year' }).click();
+  await expect(closing.getByText('Out of balance by NPR 1', { exact: true })).toBeVisible();
+  await expect(
+    opening.getByRole('row').filter({ hasText: 'Cash in hand' }).getByRole('cell').last(),
+  ).toHaveText('—');
+});
+
+test('Accounts supplier due totals open the matching purchase bills', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-23T19:00:00Z'));
+  await login(page);
+  const {
+    projects: [project, other],
+  } = await (await page.request.get('/api/data?include=projects')).json();
+  const supplier = { id: randomUUID(), name: 'Payment schedule supplier', type: 'Supplier' };
+  await page.route('**/api/commerce', async (route) => {
+    const response = await route.fetch();
+    const records = await response.json();
+    records.parties.push(supplier);
+    function bill(number, due_date, outstanding, overrides = {}) {
+      return {
+        id: randomUUID(),
+        project_id: project.id,
+        party_id: supplier.id,
+        bill_date: '2026-12-01',
+        type: 'Purchase',
+        status: 'Posted',
+        number,
+        due_date,
+        total: outstanding,
+        outstanding,
+        ...overrides,
+      };
+    }
+    records.bills.push(
+      bill('DUE-OVERDUE', '2026-12-23', '120.00'),
+      bill('DUE-TODAY', '2026-12-24', '35.50', { total: '100.00', settled: '64.50' }),
+      bill('DUE-WEEK', '2026-12-31', '64.50'),
+      bill('DUE-NEXT', '2027-01-01', '200.00'),
+      bill('DUE-MONTH', '2027-01-23', '300.00'),
+      bill('DUE-LATER', '2027-01-24', '400.00'),
+      bill('DUE-PAID', '2026-12-25', '0.00', { total: '500.00', settled: '500.00' }),
+      bill('DUE-DRAFT', '2026-12-25', '500.00', { status: 'Draft' }),
+      bill('DUE-VOIDED', '2026-12-25', '500.00', { status: 'Voided' }),
+      bill('DUE-SALE', '2026-12-25', '500.00', { type: 'Sale' }),
+      bill('DUE-UNDATED', null, '500.00'),
+      bill('DUE-OTHER-PROJECT', '2026-12-25', '500.00', { project_id: other.id }),
+      bill('DUE-OLDER-BILL', '2026-12-25', '500.00', { bill_date: '2026-11-30' }),
+    );
+    await route.fulfill({ response, json: records });
+  });
+
+  await navigate(page, 'Accounts');
+  await openAccountsFilters(page);
+  await page.getByLabel('Accounts project filter').selectOption(project.id);
+  await page.getByLabel('Accounts party filter').selectOption(supplier.id);
+  const dates = page.getByRole('form', { name: 'Accounts date range' });
+  await dates.getByLabel('From date').fill('2026-12-01');
+  await dates.getByRole('button', { name: 'Apply dates' }).click();
+  const schedule = page.getByRole('region', { name: 'Supplier payments due' });
+  await expect(schedule.getByRole('button', { name: /^Overdue NPR 120/ })).toBeVisible();
+  await expect(schedule.getByRole('button', { name: /^Due within 7 days NPR 100/ })).toBeVisible();
+  await schedule.getByRole('button', { name: /^Due within 30 days NPR 600/ }).click();
+
+  await openAccountsFilters(page);
+  const due = page.getByLabel('Purchase bill due date');
+  await expect(due).toHaveValue('month');
+  await expect(page.getByLabel('Accounts project filter')).toHaveValue(project.id);
+  await expect(page.getByLabel('Accounts party filter')).toHaveValue(supplier.id);
+  await expect(dates.getByLabel('From date')).toHaveValue('2026-12-01');
+  const bills = page.locator('.accounts-register-table tbody strong');
+  await expect(bills).toHaveText(['DUE-TODAY', 'DUE-WEEK', 'DUE-NEXT', 'DUE-MONTH']);
+  await due.selectOption('week');
+  await expect(bills).toHaveText(['DUE-TODAY', 'DUE-WEEK']);
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export CSV' }).click();
+  let csv = '';
+  for await (const chunk of await (await download).createReadStream()) csv += chunk.toString();
+  expect(csv).toMatch(/DUE-TODAY[\s\S]+DUE-WEEK/);
+  expect(csv).not.toMatch(/DUE-OVERDUE|DUE-NEXT/);
+  await due.selectOption('overdue');
+  await expect(bills).toHaveText(['DUE-OVERDUE']);
+});
+
+test('Accounts reviews matching supplier advances before paying a purchase bill', async ({
+  page,
+}) => {
+  await login(page);
+  const {
+    projects: [project, other],
+  } = await (await page.request.get('/api/data?include=projects')).json();
+  const supplier = { id: randomUUID(), name: 'Advance review supplier', type: 'Supplier' };
+  const billId = randomUUID();
+  const firstAdvance = randomUUID();
+  const secondAdvance = randomUUID();
+  await page.route('**/api/commerce', async (route) => {
+    const response = await route.fetch();
+    const records = await response.json();
+    records.parties.push(supplier);
+    records.bills.push({
+      id: billId,
+      project_id: project.id,
+      party_id: supplier.id,
+      number: 'SUPPLIER-ADVANCE-BILL',
+      bill_date: '2026-12-01',
+      type: 'Purchase',
+      status: 'Posted',
+      total: '100.00',
+      settled: '0.00',
+      outstanding: '100.00',
+    });
+    const payment = (id, reference, payment_date, unallocated, overrides = {}) => ({
+      id,
+      reference,
+      payment_date,
+      unallocated,
+      amount: unallocated,
+      project_id: project.id,
+      party_id: supplier.id,
+      direction: 'Paid',
+      status: 'Posted',
+      ...overrides,
+    });
+    records.payments.push(
+      payment(secondAdvance, 'LATER-ADVANCE', '2026-11-20', '140.00'),
+      payment(firstAdvance, 'FIRST-ADVANCE', '2026-11-15', '60.00'),
+      payment(randomUUID(), 'OTHER-PROJECT', '2026-11-15', '500.00', { project_id: other.id }),
+      payment(randomUUID(), 'VOIDED-ADVANCE', '2026-11-15', '500.00', { status: 'Voided' }),
+    );
+    await route.fulfill({ response, json: records });
+  });
+  await page.route('**/api/commerce/allocations', (route) => route.fulfill({ json: { ok: true } }));
+
+  await navigate(page, 'Accounts');
+  await openAccountsSection(page, 'Purchases');
+  await openAccountsFilters(page);
+  const dates = page.getByRole('form', { name: 'Accounts date range' });
+  await dates.getByLabel('From date').fill('2026-12-01');
+  await dates.getByRole('button', { name: 'Apply dates' }).click();
+  await page
+    .getByRole('group', { name: 'Accounts view' })
+    .getByRole('button', { name: 'Cards' })
+    .click();
+  const row = page.getByRole('row').filter({ hasText: 'SUPPLIER-ADVANCE-BILL' });
+  await expect(row.getByText('Supplier advance available · NPR 200')).toBeVisible();
+  await expect(row.getByRole('button', { name: 'Review advances' })).toBeVisible();
+  await row.getByRole('button', { name: 'Pay', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText('Supplier advance available · NPR 200')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Review advances' }).click();
+  const advances = dialog.getByRole('combobox', { name: 'Supplier advance', exact: true });
+  const amount = dialog.getByLabel('Amount to allocate (NPR)');
+  await expect(advances.locator('option')).toHaveCount(2);
+  await expect(advances).toHaveValue(firstAdvance);
+  await expect(amount).toHaveValue('60');
+  await advances.selectOption(secondAdvance);
+  await expect(amount).toHaveAttribute('max', '100');
+  await expect(amount).toHaveValue('100');
+  const allocation = page.waitForRequest(
+    (request) => request.method() === 'POST' && request.url().endsWith('/api/commerce/allocations'),
+  );
+  await dialog.getByRole('button', { name: 'Allocate advance' }).click();
+  expect((await allocation).postDataJSON()).toEqual({
+    payment_id: secondAdvance,
+    bill_id: billId,
+    amount: '100',
+  });
+  await expect(dialog).toBeHidden();
 });
 
 test('Accounts draft notice opens the matching bill and lists multiple drafts', async ({
@@ -221,6 +789,7 @@ test('Accounts draft notice opens the matching bill and lists multiple drafts', 
     });
   await draft(direct, project.id);
   await navigate(page, 'Accounts');
+  await openAccountsFilters(page);
   await page.getByLabel('Accounts party filter').selectOption(party.id);
   await page.getByRole('button', { name: '1 draft bill awaiting review' }).click();
   const dialog = page.getByRole('dialog');
@@ -239,6 +808,7 @@ test('Accounts draft notice opens the matching bill and lists multiple drafts', 
 
   await draft(second, other.id);
   await page.reload();
+  await openAccountsFilters(page);
   await page.getByLabel('Accounts party filter').selectOption(party.id);
   await page.getByRole('button', { name: '2 draft bills awaiting review' }).click();
   await expect(dialog.getByRole('heading', { name: 'Draft bills awaiting review' })).toBeVisible();
@@ -248,9 +818,7 @@ test('Accounts draft notice opens the matching bill and lists multiple drafts', 
   await dialog.getByRole('button', { name: 'Open draft ' + second, exact: true }).click();
   await expect(dialog.getByRole('heading', { name: 'Sale bill · ' + second })).toBeVisible();
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
-  const picker = page.locator('#accounts-section-picker');
-  if (await picker.isVisible()) await picker.selectOption('Sales');
-  else await page.getByRole('button', { name: 'Sales', exact: true }).click();
+  await openAccountsSection(page, 'Sales');
   const billRow = page.getByRole('row').filter({ hasText: direct });
   await expect(billRow.locator('small', { hasText: 'Due 2026-12-31' })).toHaveCSS(
     'display',
@@ -260,8 +828,8 @@ test('Accounts draft notice opens the matching bill and lists multiple drafts', 
   await billRow.getByRole('button', { name: 'View', exact: true }).click();
   await expect(dialog.getByRole('heading', { name: 'Sale bill · ' + direct })).toBeVisible();
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
-  if (await picker.isVisible()) await picker.selectOption('Overview');
-  else await page.getByRole('button', { name: 'Overview', exact: true }).click();
+  await openAccountsSection(page, 'Overview');
+  await openAccountsFilters(page);
   await page.getByLabel('Accounts project filter').selectOption(project.id);
   await page.getByRole('button', { name: '1 draft bill awaiting review' }).click();
   await expect(dialog.getByRole('heading', { name: 'Sale bill · ' + direct })).toBeVisible();
@@ -297,9 +865,8 @@ test('Accounts lists unlinked projects and records an advance for their customer
   });
 
   await navigate(page, 'Accounts');
-  const picker = page.locator('#accounts-section-picker');
-  if (await picker.isVisible()) await picker.selectOption('Customers');
-  else await page.getByRole('button', { name: 'Customers', exact: true }).click();
+  await openAccountsSection(page, 'Customers');
+  await openAccountsFilters(page);
   await page.getByLabel('Accounts project filter').selectOption(project.id);
   const projectRow = page.getByRole('row').filter({ hasText: project.name });
   await expect(
@@ -613,7 +1180,9 @@ test('full-day GPS fixes paginate without shortening playback and work evidence 
 
 test('director approves equipment requests and uploads a required receipt for the refill', async ({
   page,
+  browser,
 }) => {
+  test.setTimeout(45000);
   await login(page);
   const {
     projects: [project],
@@ -751,6 +1320,355 @@ test('director approves equipment requests and uploads a required receipt for th
   ).toContainText('REPAIR-125');
   await repair.getByRole('button', { name: 'View maintenance invoice' }).click();
   await expect(page.getByRole('dialog', { name: 'Maintenance invoice photo' })).toBeVisible();
+
+  const email = 'verify-equipment-' + suffix + '@test.invalid';
+  const password = 'Expense-review-test-2026!';
+  await mutate(page, 'users', {
+    name: 'Equipment expense reviewer',
+    email,
+    password,
+    role: 'site_supervisor',
+    project_ids: [project.id],
+    permissions: ['approve:equipment_logs'],
+  });
+  const context = await browser.newContext({
+    baseURL: new URL(page.url()).origin,
+    viewport: page.viewportSize(),
+  });
+  try {
+    const reviewer = await context.newPage();
+    await login(reviewer, email, password);
+    await navigate(reviewer, 'Approvals');
+    const tab = reviewer.locator('[data-tab="expense_verification"]');
+    await tab.click();
+    const count = Number(await tab.locator('span').textContent());
+    for (const [index, kind] of ['Fuel refill', 'Maintenance'].entries()) {
+      const card = reviewer
+        .locator('.expense-review-card')
+        .filter({ hasText: 'Approval truck ' + suffix + ' · ' + kind });
+      await card.getByRole('button', { name: 'Verify completion' }).click();
+      const verification = reviewer.locator('#expense-review-form');
+      await verification.getByLabel('Verification note').fill('Reviewed invoice and work');
+      await verification.getByRole('button', { name: 'Confirm verification' }).click();
+      await expect(verification).toBeHidden();
+      await expect(card).toHaveCount(0);
+      if (count > index + 1)
+        await expect(tab.locator('span')).toHaveText(String(count - index - 1));
+      else await expect(tab).toHaveCount(0);
+    }
+  } finally {
+    await context.close();
+  }
+
+  await page.reload();
+  await expect(page.locator('.layout')).toBeVisible();
+  await navigate(page, 'Accounts');
+  await openAccountsSection(page, 'Fuel expenses');
+  const billedNext = page.locator('.expense-review-card').filter({ hasText: 'REFILL-' + suffix });
+  await expect(billedNext.getByText('Verified', { exact: true })).toBeVisible();
+  await expect(
+    billedNext.getByRole('button', { name: 'Create draft purchase bill' }),
+  ).toBeVisible();
+  await expect(billedNext.getByRole('button', { name: 'Verify completion' })).toHaveCount(0);
+});
+
+test('generated daily site report is verified, approved and downloadable as a PDF', async ({
+  page,
+}) => {
+  await login(page);
+  const suffix = randomUUID().slice(0, 8);
+  const project = await mutate(page, 'projects', {
+    name: 'DPR site ' + suffix,
+    code: 'DPR-' + suffix,
+    type: 'Road',
+    province: 'Bagmati',
+    district: 'Kathmandu',
+    location: 'Site office',
+    client: 'Roads office',
+    manager: 'Site manager',
+    budget: 100000,
+    start_date: '2025-01-01',
+    end_date: '2028-01-01',
+  });
+  const password = 'Dpr-user-password-2026!';
+  await mutate(page, 'site-resources/equipment', {
+    project_id: project.id,
+    name: 'Unlogged site roller',
+    category: 'Roller',
+    registration: 'ROLLER-' + suffix,
+    ownership: 'In-house',
+    meter_unit: 'Hours',
+  });
+  const staff = [];
+  for (const [name, report_designation, attendance_status] of [
+    ['Anita Sharma', 'Site Engineer', 'Present'],
+    ['Suman Thapa', 'Site Engineer', 'Present'],
+    ['Rita Rai', 'Surveyor', 'Absent'],
+    ['Bikash Karki', 'Project Manager', 'Present'],
+  ]) {
+    const worker = await mutate(page, 'labour/workers', {
+      project_id: project.id,
+      name,
+      trade: report_designation,
+      report_designation,
+    });
+    staff.push({ worker_id: worker.id, attendance_status });
+  }
+  for (const role of ['engineer', 'site_supervisor', 'project_manager']) {
+    await mutate(page, 'users', {
+      name: role,
+      email: role + '-' + suffix + '@dpr.test',
+      password,
+      role,
+      project_ids: [project.id],
+    });
+  }
+  await page.context().clearCookies();
+  await login(page, 'engineer-' + suffix + '@dpr.test', password);
+  await navigate(page, 'Site report builder');
+  const generator = page.locator('#site-report-generate');
+  await generator.getByLabel('Project').selectOption(project.id);
+  const reportDate = await generator.getByLabel('Report date').inputValue();
+  await generator.getByRole('button', { name: 'Generate draft' }).click();
+  const preview = page.locator('.site-report-preview');
+  await expect(
+    preview.getByRole('heading', { name: 'G · Visits by employer or other visitors' }),
+  ).toBeVisible();
+  const manpower = preview.locator('.site-report-section').filter({ hasText: 'Manpower at site' });
+  await expect(manpower.getByText('None recorded.')).toBeVisible();
+  await expect(manpower.getByText('Authorized Representatives', { exact: true })).toHaveCount(0);
+  await expect(preview.getByRole('row').filter({ hasText: 'Unlogged site roller' })).toContainText(
+    'No equipment log recorded',
+  );
+  await expect(preview.getByRole('link', { name: 'Download approved PDF' })).toHaveCount(0);
+  await expect(preview.getByRole('button', { name: 'Verify & submit for approval' })).toHaveCount(
+    0,
+  );
+  await preview.getByRole('button', { name: 'Edit report' }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit daily site report' });
+  const bounds = await editor.boundingBox();
+  expect(bounds.width).toBeGreaterThan(page.viewportSize().width * 0.85);
+  expect(bounds.height).toBeGreaterThan(page.viewportSize().height * 0.85);
+  expect(await editor.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(
+    1,
+  );
+  await editor.getByLabel('Executive summary').fill('Site record prepared for review.');
+  await openSiteReportSection(page, 'Visitors');
+  const visits = editor.locator('[data-editor-panel="visits"]');
+  await visits.getByRole('button', { name: 'Add visitor' }).click();
+  await openSiteReportSection(page, 'Overview');
+  await editor.getByRole('button', { name: 'Save detailed report' }).click();
+  await expect(visits.getByLabel('Employer / visitor')).toBeFocused();
+  await visits.getByLabel('Employer / visitor').fill('Client representative');
+  await visits.getByLabel('Comments').fill('Observed trial section');
+  await openSiteReportSection(page, 'Next-day plan');
+  await editor.getByLabel('Look-ahead notes').fill('Prepare the next trial section.');
+  await openSiteReportSection(page, 'Visitors');
+  await expect(visits.getByLabel('Comments')).toHaveValue('Observed trial section');
+  await expect(editor.getByRole('button', { name: 'Save detailed report' })).toBeInViewport();
+  await editor.getByRole('button', { name: 'Save detailed report' }).click();
+  await expect(preview.getByText('Client representative')).toBeVisible();
+  await expect(preview.getByText('Site record prepared for review.')).toBeVisible();
+  await expect(preview.getByText('Prepare the next trial section.')).toBeVisible();
+  page.once('dialog', (dialog) => dialog.accept());
+  await preview.getByRole('button', { name: 'Refresh from registers' }).click();
+  await expect(preview.getByText('Client representative')).toBeVisible();
+  await expect(page.getByText('Draft refreshed from site records')).toBeVisible();
+
+  await page.context().clearCookies();
+  await login(page, 'project_manager-' + suffix + '@dpr.test', password);
+  for (const entry of staff) {
+    await mutate(page, 'labour/attendance', {
+      ...entry,
+      work_date: reportDate,
+      hours: entry.attendance_status === 'Present' ? '8' : '0',
+      work_status: 'Idle',
+    });
+  }
+  await page.getByLabel(/^Notifications,/).click();
+  await page.locator('.notification-item').filter({ hasText: project.name }).click();
+  page.once('dialog', (dialog) => dialog.accept());
+  await preview.getByRole('button', { name: 'Refresh from registers' }).click();
+  const engineers = manpower.getByRole('row').filter({ hasText: 'Site Engineer' });
+  await expect(engineers.getByRole('cell', { name: '2', exact: true })).toBeVisible();
+  await expect(engineers.getByText('Anita Sharma, Suman Thapa')).toBeVisible();
+  await expect(manpower.getByRole('row').filter({ hasText: 'Project Manager' })).toContainText(
+    'Bikash Karki',
+  );
+  await expect(manpower.getByText('Rita Rai')).toHaveCount(0);
+  await expect(manpower.getByText('Surveyor', { exact: true })).toHaveCount(0);
+  page.once('dialog', (dialog) => dialog.accept('Site closed for heavy rain'));
+  await preview.getByRole('button', { name: 'Mark no work' }).click();
+  await expect(preview.getByText('No work performed')).toBeVisible();
+  await expect(preview.getByText('Site closed for heavy rain')).toBeVisible();
+
+  await page.context().clearCookies();
+  await login(page, 'site_supervisor-' + suffix + '@dpr.test', password);
+  await page.getByLabel(/^Notifications,/).click();
+  await page.locator('.notification-item').filter({ hasText: project.name }).click();
+  await expect(preview.getByText('Observed trial section')).toBeVisible();
+  page.once('dialog', (dialog) => dialog.accept('Register checked against the site diary'));
+  await preview.getByRole('button', { name: 'Verify & submit for approval' }).click();
+  await expect(preview.getByText('Register checked against the site diary')).toBeVisible();
+
+  await page.context().clearCookies();
+  await login(page);
+  await navigate(page, 'Approvals');
+  await page.getByRole('button', { name: /Generated site reports/ }).click();
+  await page
+    .getByRole('row')
+    .filter({ hasText: project.name })
+    .getByRole('button', { name: 'Open report' })
+    .click();
+  const reportWindow = page.getByRole('dialog', { name: 'Daily Site Report' });
+  await expect(reportWindow).toBeVisible();
+  const previewBounds = await reportWindow.boundingBox();
+  expect(previewBounds.width).toBeGreaterThan(page.viewportSize().width * 0.85);
+  expect(previewBounds.height).toBeGreaterThan(page.viewportSize().height * 0.85);
+  expect(
+    await reportWindow.evaluate((node) => node.scrollWidth - node.clientWidth),
+  ).toBeLessThanOrEqual(1);
+  await preview.locator('.detail-body').evaluate((node) => {
+    node.scrollTop = node.scrollHeight;
+  });
+  await expect(preview.getByRole('button', { name: 'Approve', exact: true })).toBeInViewport();
+  page.once('dialog', (dialog) => dialog.accept('Approved site record'));
+  await preview.getByRole('button', { name: 'Approve', exact: true }).click();
+  const pdf = preview.getByRole('link', { name: 'Download approved PDF' });
+  await expect(pdf).toBeInViewport();
+  await expect(preview.getByText('No work performed')).toBeVisible();
+  await expect(manpower.getByText('Anita Sharma, Suman Thapa')).toBeVisible();
+  const response = await page.request.get(await pdf.getAttribute('href'));
+  expect(response.ok()).toBeTruthy();
+  expect((await response.body()).subarray(0, 5).toString()).toBe('%PDF-');
+});
+
+test('create an ongoing project with opening progress and edit its completed work', async ({
+  page,
+}) => {
+  await login(page);
+  await navigate(page, 'Projects');
+  const newProject = page.getByRole('button', { name: 'New project' });
+  if (!(await newProject.isVisible())) await page.locator('.page-action-menu > summary').click();
+  await newProject.click();
+  const form = page.locator('#record-form');
+  const name = 'Ongoing project ' + randomUUID().slice(0, 8);
+  for (const [label, value] of [
+    ['Project name', name],
+    ['Contract code', randomUUID().slice(0, 8)],
+    ['District', 'Kathmandu'],
+    ['Site location', 'Site office'],
+    ['Client / employer', 'Client'],
+    ['Project manager', 'Manager'],
+    ['Contract value (NPR)', '150000'],
+    ['Start date', '2025-01-01'],
+    ['Completion date', '2027-12-01'],
+  ]) {
+    await form.getByLabel(label, { exact: true }).fill(value);
+  }
+  await form.getByText('Project already underway?', { exact: true }).click();
+  await form.getByLabel('Opening progress (%)').fill('30');
+  await form.getByLabel('Progress as of').fill('2025-06-01');
+  await form.getByLabel('Work already completed').fill('Site clearance completed');
+  await form.getByRole('button', { name: 'Save project' }).click();
+  await expect(form).toHaveCount(0);
+  const { projects } = await (await page.request.get('/api/data?include=projects')).json();
+  const created = projects.find((project) => project.name === name);
+  expect(created.progress).toBe(30);
+  await page.goto('/#project/' + created.id);
+  await expect(page.getByRole('progressbar', { name: 'Actual physical progress' })).toHaveAttribute(
+    'value',
+    '30',
+  );
+  await expect(page.getByText('Site clearance completed', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Edit opening progress' }).click();
+  await page.locator('#project-opening-form').getByLabel('Opening progress (%)').fill('25');
+  await page.getByRole('button', { name: 'Save opening progress' }).click();
+  await expect(page.getByRole('progressbar', { name: 'Actual physical progress' })).toHaveAttribute(
+    'value',
+    '25',
+  );
+});
+
+test('vehicle damage reports open the insurance claim directly from notifications', async ({
+  page,
+}) => {
+  await login(page);
+  const {
+    projects: [project],
+  } = await (await page.request.get('/api/data?include=projects')).json();
+  const suffix = randomUUID().slice(0, 8);
+  const vehicle = await mutate(page, 'site-resources/equipment', {
+    project_id: project.id,
+    name: 'Claim vehicle ' + suffix,
+    category: 'Pickup',
+    registration: 'CLM-' + suffix,
+    ownership: 'In-house',
+    meter_unit: 'Kilometres',
+    insurer: 'Fleet insurer',
+  });
+  await navigate(page, 'Equipment');
+  await page.getByRole('button', { name: 'Report accident or damage' }).click();
+  const incident = page.locator('#insurance-incident-form');
+  await incident.getByLabel('Company vehicle or equipment').selectOption(vehicle.id);
+  await incident.getByLabel('Incident type').selectOption('Damage');
+  await incident.getByLabel('Incident location').fill('Office yard');
+  await incident.getByLabel('What happened and what was damaged?').fill('Damaged tailgate');
+  await incident.getByRole('button', { name: 'Save incident' }).click();
+  await expect(page.locator('[data-insurance-claims]')).toContainText(vehicle.name);
+  await page.getByLabel(/^Notifications,/).click();
+  await page.locator('.notification-item').filter({ hasText: vehicle.name }).click();
+  const form = page.locator('#insurance-claim-form');
+  await expect(form.getByRole('heading', { name: 'Damage insurance claim' })).toBeVisible();
+  await expect(form.getByText('Damaged tailgate')).toBeVisible();
+  await expect(form.getByLabel('Insurer claim number')).toBeHidden();
+  const today = await form.getByLabel('Next follow-up date').inputValue();
+  await form.getByLabel('Claim status').selectOption('Submitted');
+  await form.getByLabel('Claim owner').fill('Fleet manager');
+  await form.getByLabel('Insurer claim number').fill('INS-' + suffix);
+  await form.getByLabel('Submitted to insurer on').fill(today);
+  await form.getByLabel('Follow-up note', { exact: false }).fill('Sent to the insurer');
+  await form.getByRole('button', { name: 'Save claim update' }).click();
+  await expect(page.locator('[data-insurance-claims]')).toContainText('INS-' + suffix);
+});
+
+test('company vehicle repairs can open and link an insurance claim', async ({ page }) => {
+  await login(page);
+  const {
+    projects: [project],
+  } = await (await page.request.get('/api/data?include=projects')).json();
+  const suffix = randomUUID().slice(0, 8);
+  const vehicle = await mutate(page, 'site-resources/equipment', {
+    project_id: project.id,
+    name: 'Accident repair ' + suffix,
+    category: 'Pickup',
+    registration: 'RPR-' + suffix,
+    ownership: 'In-house',
+    meter_unit: 'Kilometres',
+  });
+  await navigate(page, 'Equipment');
+  const openMaintenance = async () => {
+    await page.getByRole('button', { name: vehicle.name, exact: true }).click();
+    await page.getByRole('tab', { name: 'Maintenance', exact: true }).click();
+  };
+  await openMaintenance();
+  await page.getByRole('button', { name: 'Request maintenance' }).click();
+  const form = page.locator('#maintenance-form');
+  await form.getByRole('combobox', { name: 'Type', exact: true }).selectOption('Repair');
+  await form.getByLabel('Estimated cost (NPR)').fill('25000');
+  await form.getByLabel('Problem / required service').fill('Front bumper damaged');
+  await expect(form.getByLabel('Incident location')).toBeHidden();
+  await form.getByRole('button', { name: 'Submit for approval' }).click();
+  await expect(form).toBeVisible();
+  await form.getByLabel('Did an accident or damage cause this request?').selectOption('Accident');
+  await form.getByLabel('Incident location').fill('Office yard');
+  await form.getByRole('button', { name: 'Submit for approval' }).click();
+  await expect(page.locator('[data-insurance-claims]')).toContainText(vehicle.name);
+  await openMaintenance();
+  await page.getByRole('button', { name: 'View insurance claim' }).click();
+  const claim = page.locator('#insurance-claim-form');
+  await expect(claim.getByRole('heading', { name: 'Accident insurance claim' })).toBeVisible();
+  await expect(claim.getByText('Front bumper damaged')).toBeVisible();
 });
 
 test('insurance notifications show calendar days and the equipment transfer form moves the machine', async ({
@@ -969,6 +1887,49 @@ test('an office fleet manager can register a car with no project assignment', as
   }
 });
 
+test('a director can grant and remove self-approval separately from regular permissions', async ({
+  page,
+}) => {
+  await login(page);
+  const suffix = randomUUID().slice(0, 8);
+  const {
+    projects: [project],
+  } = await (await page.request.get('/api/data?include=projects')).json();
+  const account = await mutate(page, 'users', {
+    name: 'Self-approval test ' + suffix,
+    email: 'own-review-' + suffix + '@test.invalid',
+    password: 'Test-own-review-2026!',
+    role: 'project_manager',
+    project_ids: [project.id],
+    permissions: ['create:daily_reports', 'approve:daily_reports'],
+  });
+  await navigate(page, 'Staff & teams');
+  await page.getByRole('button', { name: 'Users & logins', exact: true }).click();
+  const edit = page.locator(`[data-edit-user="${account.id}"]`);
+  await edit.click();
+  const dialog = page.getByRole('dialog').filter({
+    has: page.getByRole('heading', { name: 'Edit team access' }),
+  });
+  const approval = dialog.getByRole('group', { name: 'Approval permissions' });
+  const allow = approval.getByRole('checkbox', { name: 'Verify and approve own submissions' });
+  await expect(allow).not.toBeChecked();
+  await allow.check();
+  await dialog.getByRole('button', { name: 'Save access' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole('row').filter({ has: edit })).toContainText('Self-approval enabled');
+
+  await edit.click();
+  await expect(allow).toBeChecked();
+  await allow.uncheck();
+  await dialog.getByRole('button', { name: 'Save access' }).click();
+  await expect(dialog).toBeHidden();
+  const users = await (await page.request.get('/api/users')).json();
+  expect(users.find((user) => user.id === account.id).effective_permissions.sort()).toEqual([
+    'approve:daily_reports',
+    'create:daily_reports',
+  ]);
+});
+
 test('director configures email in Settings and captures a development test message', async ({
   page,
 }) => {
@@ -1111,6 +2072,99 @@ test('material stock summary opens as a usable responsive workspace', async ({ p
   ).toBe(true);
   await page.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(modal).toHaveCount(0);
+});
+
+test('stock requests and today’s dashboard attendance show the selected work stage', async ({
+  page,
+}) => {
+  await login(page);
+  const suffix = randomUUID().slice(0, 8);
+  const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kathmandu' }).format(new Date());
+  const project = await mutate(page, 'projects', {
+    name: 'Stage tracking ' + suffix,
+    code: 'STOCK-' + suffix,
+    type: 'Road',
+    province: 'Bagmati',
+    district: 'Kathmandu',
+    location: 'Site office',
+    client: 'Roads office',
+    manager: 'Site manager',
+    budget: 100000,
+    start_date: day,
+    end_date: day,
+  });
+  const stage = await mutate(page, 'timeline', {
+    project_id: project.id,
+    title: 'Foundation ' + suffix,
+    start_date: day,
+    end_date: day,
+    actual_start: day,
+    progress: 10,
+    weight: 1,
+    planned_cost: 0,
+  });
+  const stock = await mutate(page, 'site-resources/materials', {
+    project_id: project.id,
+    name: 'Cement ' + suffix,
+    category: 'Cement',
+    unit: 'bag',
+    store_location: 'Site store',
+    opening_stock: 10,
+    minimum: 1,
+  });
+  const workerName = 'Attendance worker ' + suffix;
+  const worker = await mutate(page, 'labour/workers', {
+    project_id: project.id,
+    name: workerName,
+    trade: 'Mason',
+  });
+
+  await navigate(page, 'Materials');
+  const picker = page.locator('#material-section-picker');
+  if (await picker.isVisible()) await picker.selectOption('store');
+  else await page.locator('[data-material-tab="store"]').click();
+  await page.getByRole('button', { name: 'Request stock for work' }).click();
+  const request = page.locator('#procurement-form');
+  const stagePicker = request.getByLabel('Work stage');
+  await expect(stagePicker).toBeDisabled();
+  await request.getByLabel('Store stock item').selectOption(stock.id);
+  await expect(stagePicker.locator('option')).toHaveCount(3);
+  await stagePicker.selectOption(stage.id);
+  await request.getByLabel('Quantity needed').fill('2');
+  await request.getByLabel('Receiving team / responsible person').fill('Masonry crew');
+  await request.getByLabel('Site activity / work location').fill('Mix concrete ' + suffix);
+  await request.getByRole('button', { name: 'Save', exact: true }).click();
+  const saved = page.getByRole('row').filter({ hasText: 'Mix concrete ' + suffix });
+  await expect(saved).toContainText(stage.title);
+  await saved.getByRole('button', { name: 'Issue to work team' }).click();
+  await expect(page.locator('#procurement-form')).toContainText(stage.title);
+  await page.locator('#procurement-form').getByRole('button', { name: 'Cancel' }).click();
+
+  await page.goto(
+    '/#project/' +
+      project.id +
+      '?section=' +
+      encodeURIComponent('Stage:' + stage.id + ':Materials'),
+  );
+  await expect(page.getByRole('heading', { name: 'Stock requests for this stage' })).toBeVisible();
+  await expect(
+    page.getByRole('cell', { name: 'Mix concrete ' + suffix + ' Masonry crew' }),
+  ).toBeVisible();
+
+  await navigate(page, 'Dashboard');
+  await page.locator('#dashboard-mark-attendance').click();
+  const attendance = page.locator('#dashboard-attendance-form');
+  await attendance.getByLabel('Project').selectOption(project.id);
+  await attendance.getByLabel('Work stage').selectOption(stage.id);
+  await attendance.locator(`[data-worker="${worker.id}"]`).getByRole('checkbox').check();
+  await attendance.getByRole('button', { name: 'Save selected as present' }).click();
+  await expect(attendance).toBeHidden();
+  await page.locator('[data-labour-today]').click();
+  const popup = page.locator('.labour-today-body');
+  await popup.getByRole('textbox', { name: "Search today's workers" }).fill(stage.title);
+  const row = popup.locator('tbody tr').filter({ hasText: workerName });
+  await expect(row.locator('[data-label="Work stage"]')).toHaveText(stage.title);
+  await expect(row).toContainText('Working');
 });
 
 test('purchase order detail matches the document layout and keeps its actions visible', async ({
@@ -1532,7 +2586,7 @@ test('subcontract workforce controls remain usable on every supported device', a
   await login(page);
   const project = (await (await page.request.get('/api/data?include=projects')).json()).projects[0],
     code = 'SC-UI-' + randomUUID().slice(0, 8);
-  await mutate(page, 'project-controls/subcontract-orders', {
+  const order = await mutate(page, 'project-controls/subcontract-orders', {
     project_id: project.id,
     work_order_no: code,
     subcontractor_name: 'Responsive Labour Contractor',
@@ -1570,6 +2624,59 @@ test('subcontract workforce controls remain usable on every supported device', a
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
   expect(overflow).toBeLessThanOrEqual(1);
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  const worker = await mutate(page, 'project-controls/subcontract-workers', {
+    subcontract_order_id: order.id,
+    worker_code: 'WORK-1',
+    name: 'Masonry crew worker',
+    trade: 'Mason',
+    joined_date: '2026-11-10',
+  });
+  const stage = await mutate(page, 'timeline', {
+    project_id: project.id,
+    title: 'East masonry ' + code,
+    start_date: '2026-11-10',
+    end_date: '2027-03-31',
+    progress: 0,
+    weight: 1,
+    planned_cost: 0,
+  });
+  const email = code.toLowerCase() + '@worker.test';
+  const password = 'Test-subcontract-field-2026!';
+  await mutate(page, 'users', {
+    name: 'Recording Engineer',
+    email,
+    password,
+    role: 'engineer',
+    project_ids: [project.id],
+  });
+  await page.context().clearCookies();
+  await login(page, email, password);
+  await navigate(page, 'Project controls');
+  if (await sectionPicker.isVisible()) await sectionPicker.selectOption('Subcontracts');
+  else await page.getByRole('tab', { name: 'Subcontracts', exact: true }).click();
+  await page.locator(`[data-subattendance="${worker.id}"]`).click();
+  const form = page.locator('#control-form');
+  await form.getByLabel('Work date').fill('2026-11-11');
+  await form.getByLabel('Work stage').selectOption(stage.id);
+  await form.getByLabel('Work performed').fill('Built the east wall');
+  await form.getByLabel('Work location').fill('Block B');
+  await form.getByRole('button', { name: 'Save', exact: true }).click();
+  const register = page.locator('[data-subcontract-attendance-register]');
+  const attendance = register.getByRole('row').filter({ hasText: code });
+  await expect(attendance).toContainText('Built the east wall');
+  await expect(attendance).toContainText('Pending');
+  await page.context().clearCookies();
+  await login(page);
+  await navigate(page, 'Project controls');
+  if (await sectionPicker.isVisible()) await sectionPicker.selectOption('Subcontracts');
+  else await page.getByRole('tab', { name: 'Subcontracts', exact: true }).click();
+  await register.getByLabel('Contractor / work order').selectOption(order.id);
+  await attendance.getByRole('button', { name: 'Verify / return' }).click();
+  const review = page.locator('#review-subcontract-attendance');
+  await review.getByLabel('Review note').fill('Checked at Block B');
+  await review.getByRole('button', { name: 'Verify attendance' }).click();
+  await expect(attendance).toContainText('Verified');
+  await expect(attendance).toContainText('Checked at Block B');
 });
 
 test('sourcing history remains readable and closable on each device', async ({ page }) => {
@@ -1654,6 +2761,85 @@ test('material request accepts multiple items through the responsive editor', as
   expect(saved).toHaveLength(2);
   expect(new Set(saved.map((row) => row.batch_id)).size).toBe(1);
   expect(saved.every((row) => row.status === 'Pending Verification')).toBe(true);
+});
+
+test('project Materials shows recent updates and separates in-progress and closed purchase requests', async ({
+  page,
+}) => {
+  await login(page);
+  const {
+    projects: [project, otherProject],
+  } = await (await page.request.get('/api/data?include=projects')).json();
+  const suffix = randomUUID().slice(0, 8);
+  const old = 'Earlier material ' + suffix;
+  const fresh = 'Latest material ' + suffix;
+  const closed = 'Closed material ' + suffix;
+  await page.route('**/api/site-resources', async (route) => {
+    const response = await route.fetch();
+    const records = await response.json();
+    await route.fulfill({ response, json: { ...records, material_transactions: [] } });
+  });
+  await page.route('**/api/procurement', async (route) => {
+    const response = await route.fetch();
+    const records = await response.json();
+    records.purchase_orders = [];
+    records.goods_receipts = [];
+    records.store_requests = [];
+    const request = (id, item, submitted_at, status = 'Pending Verification') => ({
+      id,
+      request_no: id,
+      project_id: project.id,
+      item_description: item,
+      status,
+      submitted_at,
+      request_date: '2026-11-02',
+      required_date: '2026-12-31',
+      quantity: 10,
+      unit: 'bag',
+    });
+    records.requests = [
+      request('MR-EARLIER', old, '2026-11-09T08:00:00Z'),
+      request('MR-LATEST', fresh, '2026-11-09T10:00:00Z'),
+      request('MR-CLOSED', closed, '2026-11-09T09:00:00Z', 'Rejected'),
+      {
+        ...request('MR-OTHER', 'Other project material', '2026-11-09T11:00:00Z'),
+        project_id: otherProject?.id || 'other',
+      },
+    ];
+    await route.fulfill({ response, json: records });
+  });
+  await page.goto('/#project/' + project.id + '?section=Materials');
+  const recent = page.locator('.project-material-updates');
+  await expect(recent.getByRole('button').first()).toHaveText(fresh);
+  await expect(page.locator('.material-request-card:visible').first()).toContainText(fresh);
+  await expect(page.getByText('Other project material')).toHaveCount(0);
+  await expect(page.getByText(closed, { exact: true }).last()).toBeHidden();
+  await recent.getByRole('button', { name: closed }).click();
+  await expect(page.locator('.material-request-history')).toHaveAttribute('open', '');
+  await expect(page.locator('.material-request-history')).toContainText('Request closed');
+  const picker = page.locator('#material-section-picker');
+  if (await picker.isVisible()) {
+    expect(await picker.locator('optgroup').first().locator('option').allTextContents()).toEqual([
+      'Request & approve',
+      'Source & order',
+      'Receive delivery',
+      'Stock issue',
+      'Record use & returns',
+    ]);
+    await picker.selectOption('stock');
+  } else {
+    expect(
+      await page.locator('[role="group"][aria-label="Material workflow"] button').allTextContents(),
+    ).toEqual([
+      'Request & approve',
+      'Source & order',
+      'Receive delivery',
+      'Stock issue',
+      'Record use & returns',
+    ]);
+    await page.getByRole('button', { name: 'Stock balances', exact: true }).click();
+  }
+  await expect(page.getByRole('heading', { name: 'Current stock balances' })).toBeVisible();
 });
 
 test('material request card continues from RFQ through supplier award and purchase order', async ({
@@ -1776,7 +2962,7 @@ test('physical stock count is usable on each device and independently approved',
     await form.locator('[name="counted_quantity"]').fill('48');
     await form.locator('[name="note"]').fill('Two damaged bags isolated during physical count');
     await form.getByRole('button', { name: 'Submit count' }).click();
-    await expect(counter.locator('#toast')).toContainText('independent review');
+    await expect(counter.locator('#toast')).toContainText('Physical count submitted for review');
     await expect(counter.locator('.stock-count-table')).toContainText(reference);
     expect(
       await counter.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
@@ -2192,22 +3378,19 @@ test('daily report submission shows confirmation and independent reviewer can ap
   const reporter = await context.newPage();
   try {
     await login(reporter, email, password);
-    await navigate(reporter, 'Daily progress');
-    const add = reporter.locator('[data-create="daily_reports"]').first();
-    await add.evaluate((element) => {
-      const group = element.closest('details');
-      if (group) group.open = true;
+    const activity = 'Browser concrete inspection ' + randomUUID();
+    await mutate(reporter, 'daily_reports', {
+      project_id: projects[0].id,
+      report_date: '2026-11-03',
+      activity,
+      workers: 3,
+      notes: 'Footing inspection completed.',
+      weather: 'Clear',
     });
-    await add.click();
-    const form = reporter.locator('#record-form'),
-      activity = 'Browser concrete inspection ' + randomUUID();
-    await form.locator('[name="activity"]').fill(activity);
-    await form.locator('[name="workers"]').fill('3');
-    await form.locator('[name="notes"]').fill('Footing inspection completed.');
-    await expect(form.locator('.field-draft-bar')).toContainText('saved');
-    await form.getByRole('button', { name: 'Save record' }).click();
-    await expect(reporter.locator('#modal-root')).toBeEmpty();
+    await navigate(reporter, 'Site report builder');
+    await reporter.getByRole('button', { name: 'Daily progress history', exact: true }).click();
     await expect(reporter.locator('#records')).toContainText(activity);
+    await expect(reporter.locator('[data-create="daily_reports"]')).toHaveCount(0);
     await page.reload();
     const attention = page.locator('.attention-item').filter({ hasText: activity });
     await expect(attention).toContainText('Authorized project reviewer');
@@ -2247,27 +3430,17 @@ test('pilot supervisor submits measured work and manager opens its photo from pr
       const user = await context.newPage();
       await login(user, email, password);
       if (role === 'site_supervisor') {
-        await navigate(user, 'Daily progress');
-        const add = user.locator('[data-create="daily_reports"]').first();
-        await add.evaluate((el) => {
-          const menu = el.closest('details');
-          if (menu) menu.open = true;
-        });
-        await add.click();
-        const form = user.locator('#record-form');
-        for (const [field, value] of Object.entries({
+        await mutate(user, 'daily_reports', {
+          project_id: project.id,
+          report_date: '2026-11-03',
           activity: title,
-          workers: '3',
+          workers: 3,
           notes,
-          quantity: '6',
+          quantity: 6,
           unit: 'm³',
-        }))
-          await form.locator('[name="' + field + '"]').fill(value);
-        await form
-          .locator('[name="site_media"]')
-          .setInputFiles({ name: 'footing.png', mimeType: 'image/png', buffer: photo });
-        await form.getByRole('button', { name: 'Save record' }).click();
-        await expect(user.locator('#records')).toContainText(title);
+          weather: 'Clear',
+          attachments: [{ name: 'footing.png', data: photo.toString('base64') }],
+        });
       } else {
         await navigate(user, 'Projects');
         await user
@@ -2289,25 +3462,52 @@ test('pilot supervisor submits measured work and manager opens its photo from pr
   }
 });
 
-test('field report queues offline and synchronizes once connectivity returns', async ({
+test('a queued legacy field report still synchronizes once connectivity returns', async ({
   page,
   context,
 }) => {
   await login(page);
-  await navigate(page, 'Daily progress');
+  await navigate(page, 'Site report builder');
+  await page.getByRole('button', { name: 'Daily progress history', exact: true }).click();
+  const {
+    projects: [project],
+  } = await (await page.request.get('/api/data?include=projects')).json();
   const activity = `Offline field report ${randomUUID()}`;
   await context.setOffline(true);
-  const add = page.locator('[data-create="daily_reports"]').first();
-  await add.evaluate((element) => {
-    const group = element.closest('details');
-    if (group) group.open = true;
-  });
-  await add.click();
-  const form = page.locator('#record-form');
-  await form.locator('[name="activity"]').fill(activity);
-  await form.locator('[name="workers"]').fill('2');
-  await form.locator('[name="notes"]').fill('Captured while the site connection was unavailable.');
-  await form.getByRole('button', { name: 'Save record' }).click();
+  await page.evaluate(
+    ({ activity, projectId, id }) =>
+      new Promise((resolve, reject) => {
+        const opening = indexedDB.open('nirman-field-v1');
+        opening.onerror = () => reject(opening.error);
+        opening.onsuccess = () => {
+          const transaction = opening.result.transaction('queue', 'readwrite');
+          transaction.onerror = () => reject(transaction.error);
+          transaction.oncomplete = () => {
+            opening.result.close();
+            resolve();
+          };
+          transaction.objectStore('queue').put({
+            id,
+            account: sessionStorage.getItem('nirman-offline-account'),
+            path: 'daily_reports',
+            method: 'POST',
+            state: 'Queued',
+            label: activity,
+            project_id: projectId,
+            created_at: new Date().toISOString(),
+            body: {
+              project_id: projectId,
+              report_date: '2026-11-03',
+              activity,
+              workers: 2,
+              weather: 'Clear',
+              submission_id: id,
+            },
+          });
+        };
+      }),
+    { activity, projectId: project.id, id: randomUUID() },
+  );
   await expect
     .poll(() =>
       page.evaluate(
@@ -2343,6 +3543,73 @@ test('field report queues offline and synchronizes once connectivity returns', a
   await context.setOffline(false);
 });
 
+test('a stage creates one Daily Site Report with linked work and photo evidence', async ({
+  page,
+}) => {
+  await login(page);
+  const {
+    projects: [project],
+  } = await (await page.request.get('/api/data?include=projects')).json();
+  const stage = await mutate(page, 'timeline', {
+    project_id: project.id,
+    title: 'DPR stage ' + randomUUID(),
+    start_date: '2026-11-05',
+    end_date: '2027-12-01',
+    progress: 0,
+    weight: 1,
+    planned_cost: 0,
+  });
+  const stageUrl =
+    '/#project/' + project.id + '?section=' + encodeURIComponent('Stage:' + stage.id + ':Work');
+  await page.goto(stageUrl);
+  await page.getByRole('button', { name: 'Create daily report', exact: true }).click();
+  const generator = page.locator('#site-report-generate');
+  await expect(generator.getByLabel('Project')).toHaveValue(project.id);
+  await expect(generator).toContainText(stage.title);
+  const date = await generator.getByLabel('Report date').inputValue();
+  await generator.getByRole('button', { name: 'Generate draft', exact: true }).click();
+  const editor = page.locator('#site-report-edit-form');
+  const activity = editor
+    .locator('[data-kind="activity"]')
+    .filter({ has: page.locator('input[name="milestone_id"][value="' + stage.id + '"]') });
+  await expect(activity.getByLabel('Activity', { exact: true })).toHaveValue(stage.title);
+  await activity.getByLabel('Approximate quantity').fill('4');
+  await activity.getByLabel('Unit', { exact: true }).fill('m³');
+  await openSiteReportSection(page, 'Overview');
+  const photo = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=',
+    'base64',
+  );
+  const photoName = 'stage-work-' + randomUUID() + '.png';
+  await editor
+    .locator('[name="site_media"]')
+    .setInputFiles({ name: photoName, mimeType: 'image/png', buffer: photo });
+  await editor.getByRole('button', { name: 'Save detailed report' }).click();
+  const preview = page.locator('.site-report-preview');
+  await expect(preview).toContainText(stage.title);
+  const image = preview.getByRole('img', { name: photoName });
+  const path = await image.getAttribute('src');
+  expect(await (await page.request.get(path)).body()).toEqual(photo);
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await page.goto(stageUrl);
+  await page
+    .locator('[data-stage-site-reports]')
+    .getByRole('button', { name: 'Open report', exact: true })
+    .click();
+  await expect(preview).toContainText(stage.title);
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await page.goto(stageUrl);
+  await page.getByRole('button', { name: 'Create daily report', exact: true }).click();
+  await generator.getByRole('button', { name: 'Generate draft', exact: true }).click();
+  await expect(activity).toHaveCount(1);
+  await expect(activity.getByLabel('Approximate quantity')).toHaveValue('4');
+  const response = await page.request.get(
+    '/api/site-report-builder?project_id=' + project.id + '&report_date=' + date,
+  );
+  const { records } = await response.json();
+  expect(records.filter((report) => report.status === 'Draft')).toHaveLength(1);
+});
+
 test('site-report builder snapshots, submits, independently approves and exports the day', async ({
   page,
   browser,
@@ -2370,14 +3637,18 @@ test('site-report builder snapshots, submits, independently approves and exports
     await author.locator('#site-report-generate [name="report_date"]').fill('2026-11-03');
     await author.getByRole('button', { name: 'Generate draft', exact: true }).click();
     await expect(
-      author.getByRole('heading', { name: 'Daily site management report' }),
+      author
+        .locator('.site-report-preview')
+        .getByRole('heading', { name: 'Daily Site Report', exact: true }),
     ).toBeVisible();
-    await author.getByRole('button', { name: 'Edit narrative', exact: true }).click();
+    await author.getByRole('button', { name: 'Edit report', exact: true }).click();
+    await openSiteReportSection(author, 'Next-day plan');
     await author
       .locator('#site-report-edit-form [name="lookahead"]')
       .fill('Prepare tomorrow’s verified work front.');
     await author.getByRole('button', { name: 'Save detailed report', exact: true }).click();
-    await author.getByRole('button', { name: 'Submit for review', exact: true }).click();
+    author.once('dialog', (dialog) => dialog.accept('Site registers checked.'));
+    await author.getByRole('button', { name: 'Verify & submit for approval', exact: true }).click();
     await expect(author.locator('#toast')).toContainText('Report submitted');
 
     await navigate(page, 'Site report builder');
@@ -2392,7 +3663,7 @@ test('site-report builder snapshots, submits, independently approves and exports
     page.once('dialog', (dialog) => dialog.accept('Browser management review complete.'));
     await page.getByRole('button', { name: 'Approve', exact: true }).click();
     await expect(page.locator('#toast')).toContainText('Report approved');
-    await page.getByRole('button', { name: 'Open report', exact: true }).first().click();
+    await expect(page.getByRole('link', { name: 'Download approved PDF' })).toBeVisible();
     const hrefs = await page
       .locator('.site-report-actions a')
       .evaluateAll((links) => links.map((link) => link.getAttribute('href')));
@@ -2548,10 +3819,11 @@ test('drawing submittal freezes and independently approves the selected document
   }
 });
 
-test('mobile Projects separates the project register from portfolio review', async ({ page }) => {
-  test.skip(page.viewportSize().width > 750, 'Project view switcher is for phones');
+test('Project portfolio filters the register and keeps the review in a separate view', async ({
+  page,
+}) => {
   await login(page);
-  await page.route('**/api/portfolio', async (route) => {
+  await page.route(/\/api\/portfolio(?:\?.*)?$/, async (route) => {
     const response = await route.fetch();
     const portfolio = await response.json();
     const project = portfolio.rows[0];
@@ -2571,19 +3843,56 @@ test('mobile Projects separates the project register from portfolio review', asy
   await expect(review).toBeHidden();
   const rows = register.locator('tbody tr');
   await expect(rows.nth(1)).toBeVisible();
-  await expect(rows.first()).toHaveCSS('display', 'grid');
-  const first = await rows.first().boundingBox();
-  const second = await rows.nth(1).boundingBox();
-  expect(second.y - (first.y + first.height)).toBeGreaterThanOrEqual(8);
+  if (page.viewportSize().width <= 750) {
+    await expect(rows.first()).toHaveCSS('display', 'grid');
+    const first = await rows.first().boundingBox();
+    const second = await rows.nth(1).boundingBox();
+    expect(second.y - (first.y + first.height)).toBeGreaterThanOrEqual(8);
+  }
   expect(
     await register.evaluate((section) => section.scrollWidth - section.clientWidth),
   ).toBeLessThanOrEqual(1);
 
+  await expect(page.locator('.portfolio-metrics dd').first()).toHaveText(/^\d+$/);
+  const status = page.locator('#portfolio-status');
+  const selected = (await status.locator('option').allTextContents())[1];
+  await status.selectOption({ label: selected });
+  await expect(register.locator('tbody tr:first-child td[data-label="Status"]')).toHaveText(
+    selected,
+  );
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await expect(status).toHaveValue('');
+
   await views.getByRole('button', { name: 'Portfolio review' }).click();
   await expect(register).toBeHidden();
   await expect(review.getByRole('heading', { name: 'Portfolio review' })).toBeVisible();
-  await review.getByRole('button', { name: 'View review' }).first().click();
-  await expect(review.locator('[data-review-detail] h3')).toBeVisible();
+  const cards = review.locator('.portfolio-review-card');
+  await expect(cards.nth(1)).toBeVisible();
+  if (page.viewportSize().width > 750) {
+    // A sidebar or split view can constrain the review even at a desktop viewport width.
+    await review.evaluate((section) => {
+      section.style.maxWidth = '602px';
+    });
+  }
+  const firstCard = await cards.nth(0).boundingBox();
+  const secondCard = await cards.nth(1).boundingBox();
+  expect(secondCard.y).toBeGreaterThanOrEqual(firstCard.y + firstCard.height);
+  expect(
+    await review.evaluate((section) => section.scrollWidth - section.clientWidth),
+  ).toBeLessThanOrEqual(1);
+  const savedCard = cards
+    .filter({ has: page.getByRole('button', { name: 'View review' }) })
+    .first();
+  const viewReview = savedCard.getByRole('button', { name: 'View review' });
+  await viewReview.click();
+  await expect(savedCard.locator('[data-review-detail] h3')).toBeVisible();
+  await expect(viewReview).toHaveAttribute('aria-expanded', 'true');
+  await viewReview.click();
+  await expect(savedCard.locator('[data-review-detail]')).toBeHidden();
+  await review.getByLabel('Review as of').fill('2026-12-20');
+  await expect(review.getByText('Saved reviews on or before 2026-12-20')).toBeVisible();
+  await review.getByRole('button', { name: 'Return to current' }).click();
+  await expect(review.getByLabel('Review as of')).toHaveValue('');
 
   await views.getByRole('button', { name: 'Project register' }).click();
   await expect(review).toBeHidden();
@@ -2591,9 +3900,11 @@ test('mobile Projects separates the project register from portfolio review', asy
     .first()
     .getByRole('button', { name: /^Open / })
     .click();
-  await expect(
-    page.getByRole('combobox', { name: 'Project section', exact: true }),
-  ).toBeInViewport();
+  if (page.viewportSize().width <= 750)
+    await expect(
+      page.getByRole('combobox', { name: 'Project section', exact: true }),
+    ).toBeInViewport();
+  else await expect(page.locator('[data-project-section="Overview"]')).toBeVisible();
   await page.locator('#back-projects').click();
   await expect(register).toBeVisible();
 });
@@ -2635,6 +3946,325 @@ test('project overview provides a responsive operational command centre', async 
   await openProjectSection(page, 'Overview');
   await expect(page.locator('.project-command-centre')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test('Timeline creates a main stage before adding work packages under it', async ({ page }) => {
+  await login(page);
+  const {
+    projects: [project],
+  } = await (await page.request.get('/api/data?include=projects')).json();
+  const url = '/#project/' + project.id + '?section=';
+  await page.goto(url + 'Work%20packages');
+  await expect(page.locator('[data-project-section="Timeline"]')).toHaveClass(/active/);
+  await expect(page.locator('[data-project-section="Work packages"]')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Add work package', exact: true })).toHaveCount(0);
+
+  const suffix = randomUUID().slice(0, 8);
+  const stageName = 'Site clearance ' + suffix;
+  const name = 'Remove obstructions ' + suffix;
+  await page.getByRole('button', { name: 'Add main stage', exact: true }).click();
+  const milestone = page.locator('#milestone-form');
+  await expect(milestone.locator('[name="cost_code_id"]')).toHaveValue('');
+  await milestone.getByLabel('Stage / milestone name').fill(stageName);
+  await milestone.getByLabel('Stage start date').fill('2026-11-05');
+  await milestone.getByLabel('Target working days').fill('10');
+  await milestone.getByRole('button', { name: 'Save milestone' }).click();
+  const card = page
+    .locator('.milestone-card')
+    .filter({ has: page.getByRole('heading', { name: stageName, exact: true }) });
+  await card.getByRole('button', { name: 'Manage work packages' }).click();
+
+  const panel = page.locator('.stage-package-panel');
+  await panel.getByRole('button', { name: 'Add work package', exact: true }).click();
+  const packageForm = page.locator('#package-form');
+  await packageForm.getByLabel('Work section / location').fill(name);
+  await packageForm.getByRole('button', { name: 'Create package and plan its schedule' }).click();
+  await expect(milestone.getByLabel('Stage / milestone name')).toHaveValue(name);
+
+  const { packages } = await (await page.request.get('/api/work-packages')).json();
+  const workPackage = packages.find((row) => row.project_id === project.id && row.name === name);
+  const stages = await (await page.request.get('/api/timeline')).json();
+  const stage = stages.find((row) => row.project_id === project.id && row.title === stageName);
+  expect(workPackage.parent_code).toBe(packages.find((row) => row.id === stage.cost_code_id).code);
+  await expect(milestone.locator('[name="cost_code_id"]')).toHaveValue(workPackage.id);
+
+  await milestone.getByRole('button', { name: 'Back to timeline' }).click();
+  const packageRow = panel.locator('.stage-package-row').filter({ hasText: name });
+  await expect(packageRow).toContainText('Unscheduled');
+  await packageRow.getByRole('button', { name: 'Plan milestone' }).click();
+  await milestone.getByLabel('Target working days').fill('3');
+  await milestone.getByRole('button', { name: 'Save milestone' }).click();
+  await expect(packageRow.getByRole('button', { name: 'Open milestone' })).toBeVisible();
+});
+
+test('the next main stage starts from the previous main stage’s planned finish', async ({
+  page,
+}) => {
+  await login(page);
+  const suffix = randomUUID().slice(0, 8);
+  const project = await mutate(page, 'projects', {
+    name: 'Sequential stages ' + suffix,
+    code: 'STAGES-' + suffix,
+    type: 'Road',
+    province: 'Bagmati',
+    district: 'Kathmandu',
+    location: 'Site office',
+    client: 'Roads office',
+    manager: 'Site manager',
+    budget: 100000,
+    start_date: '2026-10-01',
+    end_date: '2027-01-01',
+  });
+  await page.goto('/#project/' + project.id + '?section=Timeline');
+  const addStage = page.getByRole('button', { name: 'Add main stage', exact: true });
+  const form = page.locator('#milestone-form');
+  const start = form.getByLabel('Stage start date');
+  const days = form.getByLabel('Target working days');
+  const finish = form.getByLabel('Calculated stage target finish');
+  const calendar = form.getByLabel('Working calendar');
+  const title = form.getByLabel('Stage / milestone name');
+  const save = form.getByRole('button', { name: 'Save milestone' });
+  await addStage.click();
+  await expect(start).toHaveValue('');
+  await calendar.selectOption('all');
+  await title.fill('Site clearance');
+  await start.fill('2026-10-30');
+  await days.fill('2');
+  await expect(finish).toHaveValue('2026-10-31');
+  await save.click();
+
+  await page.getByRole('button', { name: 'Manage work packages' }).click();
+  await page.getByRole('button', { name: 'Add work package', exact: true }).click();
+  await page
+    .locator('#package-form')
+    .getByLabel('Work section / location')
+    .fill('Clear vegetation');
+  await page.getByRole('button', { name: 'Create package and plan its schedule' }).click();
+  await expect(form.getByLabel('Work package start date')).toHaveValue('2026-10-30');
+  await days.fill('5');
+  await expect(finish).toHaveValue('2026-11-03');
+  await save.click();
+  await expect(form).toBeHidden();
+  await page.getByRole('button', { name: 'Project timeline' }).click();
+
+  await addStage.click();
+  await expect(start).toHaveValue('2026-10-31');
+  await expect(form.getByText('Suggested from Site clearance')).toBeVisible();
+  await calendar.selectOption('sat_sun');
+  await expect(start).toHaveValue('2026-11-02');
+  await start.fill('2026-11-04');
+  await calendar.selectOption('all');
+  await expect(start).toHaveValue('2026-11-04');
+  await title.fill('Foundation');
+  await days.fill('2');
+  await expect(finish).toHaveValue('2026-11-05');
+  await save.click();
+  await expect(form).toBeHidden();
+  const stages = await (await page.request.get('/api/timeline')).json();
+  const saved = stages.find(
+    (stage) => stage.project_id === project.id && stage.title === 'Foundation',
+  );
+  expect(saved.start_date).toBe('2026-11-04');
+});
+
+test('a timeline stage can group work packages and show their weighted completion', async ({
+  page,
+}) => {
+  await login(page);
+  const {
+    projects: [project],
+  } = await (await page.request.get('/api/data?include=projects')).json();
+  const suffix = randomUUID().slice(0, 8);
+  const stage = await mutate(page, 'timeline', {
+    project_id: project.id,
+    title: 'Site clearance and mobilization ' + suffix,
+    start_date: '2026-11-05',
+    end_date: '2027-03-31',
+    progress: 0,
+    weight: 1,
+    planned_cost: 0,
+  });
+  const url = '/#project/' + project.id + '?section=';
+  await page.goto(url + 'Timeline');
+  const mainStage = page.locator('.timeline-share-row').filter({ hasText: stage.title });
+  await mainStage.getByRole('button', { name: 'Set project share', exact: true }).click();
+  await page.getByLabel('Stage share of total project (%)').fill('3');
+  await page.getByRole('button', { name: 'Save project share', exact: true }).click();
+  await expect(mainStage.getByText('3%', { exact: true })).toBeVisible();
+  await page.locator('[data-stage-packages="' + stage.id + '"]').click();
+  const panel = page.locator('.stage-package-panel');
+  await expect(panel.getByRole('button', { name: 'Add work package', exact: true })).toBeVisible();
+
+  const names = ['Vegetation clearance ' + suffix, 'Equipment mobilization ' + suffix];
+  for (const [index, name] of names.entries()) {
+    await panel.getByRole('button', { name: 'Add work package', exact: true }).click();
+    const pkg = page.locator('#package-form');
+    await pkg.getByLabel('Work section / location').fill(name);
+    await pkg.getByRole('button', { name: 'Create package and plan its schedule' }).click();
+    const milestone = page.locator('#milestone-form');
+    const startDate = milestone.getByLabel('Work package start date');
+    await expect(startDate).toHaveValue(index === 0 ? '2026-11-05' : '2026-11-07');
+    if (index === 1) {
+      await expect(milestone.getByText('Suggested from ' + names[0])).toBeVisible();
+      await milestone.getByLabel('Working calendar').selectOption('sat_sun');
+      await expect(startDate).toHaveValue('2026-11-09');
+      await startDate.fill('2026-11-10');
+      await milestone.getByLabel('Working calendar').selectOption('all');
+      await expect(startDate).toHaveValue('2026-11-10');
+    }
+    await milestone.getByLabel('Target working days').fill('3');
+    await milestone.getByLabel('Physical completion (%)').fill(index === 0 ? '40' : '80');
+    await milestone.getByRole('button', { name: 'Save milestone', exact: true }).click();
+    await expect(panel.locator('.stage-package-row').filter({ hasText: name })).toContainText(
+      'Open milestone',
+    );
+  }
+  const schedule = await (await page.request.get('/api/timeline')).json();
+  expect(
+    schedule.find((entry) => entry.project_id === project.id && entry.title === names[1])
+      .start_date,
+  ).toBe('2026-11-10');
+  await expect(panel.getByText('Stage completion', { exact: true }).locator('..')).toContainText(
+    '60%',
+  );
+  await expect(
+    panel.getByText('Stage share of project', { exact: true }).locator('..'),
+  ).toContainText('3%');
+  await expect(panel.getByText('Package shares within this stage', { exact: false })).toContainText(
+    '100% of 100%',
+  );
+  await expect(
+    panel.getByText('Project progress contributed', { exact: true }).locator('..'),
+  ).toContainText('1.8 pts');
+  await expect(
+    panel.getByText('100% of this stage equals 3% of the whole project.', { exact: false }),
+  ).toBeVisible();
+  await expect(panel.locator('.stage-package-row').filter({ hasText: names[0] })).toContainText(
+    '50% of this stage',
+  );
+  await expect(panel.locator('.stage-package-totals')).toContainText(
+    'Scheduled work packages 2 / 2',
+  );
+  await page.getByRole('button', { name: 'Project timeline' }).click();
+  const lookahead = page.locator('.schedule-lookahead');
+  const scheduleRows = lookahead.locator('tbody tr');
+  const scheduleText = await scheduleRows.allTextContents();
+  const mainIndex = scheduleText.findIndex((text) => text.includes(stage.title));
+  const mainRow = scheduleRows.nth(mainIndex);
+  await expect(mainRow).toContainText('Main stage');
+  await expect(mainRow).toContainText('3% of the whole project');
+  await expect(mainRow).toContainText('60% stage complete');
+  for (const [index, name] of names.entries()) {
+    const packageRow = scheduleRows.filter({ hasText: name });
+    await expect(packageRow).toContainText('Work package');
+    await expect(packageRow).toContainText('Under ' + stage.title);
+    await expect(packageRow).toContainText('50% of this stage');
+    await expect(packageRow).toContainText((index === 0 ? '40%' : '80%') + ' package complete');
+  }
+  expect(
+    scheduleText
+      .slice(mainIndex + 1, mainIndex + 3)
+      .every((text) => text.includes('Under ' + stage.title)),
+  ).toBe(true);
+  const ganttRows = page.locator('.gantt-label button');
+  const titles = await ganttRows.allTextContents();
+  const parentIndex = titles.indexOf(stage.title);
+  expect(titles.slice(parentIndex + 1, parentIndex + 3).sort()).toEqual([...names].sort());
+  await expect(page.locator('[data-gantt-stage="' + stage.id + '"]')).toContainText('60%');
+  await expect(mainStage.getByText('1.8 pts', { exact: true })).toBeVisible();
+  const packages = page.locator('#milestone-' + stage.id + ' .timeline-stage-packages');
+  for (const name of names)
+    await expect(packages.getByRole('button', { name, exact: true })).toBeVisible();
+  await expect(page.locator('#milestone-' + stage.id)).toContainText('60% complete');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test('completed packages move to history and the next running package becomes the default', async ({
+  page,
+}) => {
+  await login(page);
+  const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kathmandu' }).format(new Date());
+  const suffix = randomUUID().slice(0, 8);
+  const project = await mutate(page, 'projects', {
+    name: 'Handoff project ' + suffix,
+    code: 'HANDOFF-' + suffix,
+    type: 'Road',
+    province: 'Bagmati',
+    district: 'Kathmandu',
+    location: 'Site office',
+    client: 'Roads office',
+    manager: 'Site manager',
+    budget: 100000,
+    start_date: day,
+    end_date: day,
+  });
+  const group = await mutate(page, 'project-controls/cost-codes', {
+    project_id: project.id,
+    code: 'HANDOFF-' + suffix,
+    name: 'Work sequence ' + suffix,
+    budget: 0,
+  });
+  const plan = {
+    project_id: project.id,
+    start_date: day,
+    end_date: day,
+    weight: 1,
+    planned_cost: 0,
+  };
+  await mutate(page, 'timeline', {
+    ...plan,
+    cost_code_id: group.id,
+    title: group.name,
+    progress: 10,
+  });
+  async function createPackage(title, progress, dependencies = []) {
+    const pkg = await mutate(page, 'project-controls/cost-codes', {
+      project_id: project.id,
+      name: title,
+      parent_code: group.code,
+      budget: 0,
+    });
+    return mutate(page, 'timeline', {
+      ...plan,
+      cost_code_id: pkg.id,
+      title,
+      progress,
+      dependencies,
+    });
+  }
+  const first = await createPackage('A. Clear site ' + suffix, 30);
+  const next = await createPackage('B. Set out ' + suffix, 0, [first.id]);
+  const spare = await createPackage('C. Prepare storage ' + suffix, 0);
+  const open = (id, tab) =>
+    page.goto(
+      '/#project/' + project.id + '?section=' + encodeURIComponent('Stage:' + id + ':' + tab),
+    );
+  await open(first.id, 'Overview');
+  await page.getByRole('button', { name: 'Update completion', exact: true }).click();
+  const form = page.locator('#stage-progress-form');
+  await form.getByLabel('Stage completion (%)').fill('100');
+  await form.getByRole('button', { name: 'Save completion' }).click();
+  const panel = page.locator('.stage-package-panel');
+  const history = panel.locator('.stage-package-history');
+  const row = (name) => panel.locator('.stage-package-row').filter({ hasText: name });
+  await expect(row(next.title).getByText('In progress', { exact: true })).toBeVisible();
+  await expect(row(first.title)).toBeHidden();
+  await history.locator('summary').click();
+  await expect(row(first.title).getByText('Completed', { exact: true })).toBeVisible();
+  await expect(row(spare.title).getByRole('button', { name: 'Start package' })).toBeVisible();
+  const all = await (await page.request.get('/api/timeline')).json();
+  expect(all.find((entry) => entry.id === next.id).actual_start).toBe(day);
+
+  await navigate(page, 'Site report builder');
+  const report = page.locator('#site-report-generate');
+  await report.locator('[name="project_id"]').selectOption(project.id);
+  const selector = report.getByLabel('Work package');
+  await expect(selector).toHaveValue(next.id);
+  const options = await selector.locator('option').allTextContents();
+  expect(options).toContain(next.title);
+  expect(options).not.toContain(first.title);
+  await selector.selectOption(spare.id);
+  await expect(selector).toHaveValue(spare.id);
 });
 
 test('Gantt plan reschedules a milestone while retaining its baseline', async ({ page }) => {
@@ -2806,7 +4436,8 @@ test('cash forecasting provides portfolio drill-down and assigned-project scope'
 
 test('server filters search all records and reject out-of-scope projects', async ({ page }) => {
   await login(page);
-  await navigate(page, 'Daily progress');
+  await navigate(page, 'Site report builder');
+  await page.getByRole('button', { name: 'Daily progress history', exact: true }).click();
   await expect(page.locator('#register-filter-form')).toBeHidden();
   await page.getByText('Search, filter & paging', { exact: true }).click();
   await expect(page.locator('#register-filter-form')).toBeVisible();
@@ -2880,7 +4511,7 @@ test('reload retains the main workspace page and Back and Forward load the right
 }) => {
   test.setTimeout(120000);
   await login(page);
-  for (const section of ['Tasks', 'Finance', 'Procurement', 'Projects', 'Daily progress']) {
+  for (const section of ['Tasks', 'Finance', 'Procurement', 'Projects', 'Site report builder']) {
     await navigate(page, section);
     await expect(page).toHaveURL(/#/);
     const url = page.url();
@@ -3001,7 +4632,8 @@ test('site material reaches Accounts and receipt notifications open the matching
   await expect(receiptTable).toContainText('2 bag');
   await expect(receiptTable).not.toContainText(grn.grn_no);
 
-  await page.locator('#accounts-search').fill('stale search');
+  await openAccountsFilters(page);
+  await page.getByLabel('Search accounts').fill('stale search');
   await page.locator('.notification-menu summary').click();
   await page.locator('.notification-item').filter({ hasText: order.po_no }).click();
   await expect(page).toHaveURL(/#accounts$/);
@@ -3058,6 +4690,7 @@ test('purchase bill searches saved suppliers and adds a supplier without losing 
     pan: 'SAVED-' + suffix,
   });
   await navigate(page, 'Accounts');
+  await openAccountsSection(page, 'Purchases');
   await page.getByRole('button', { name: '+ Purchase bill', exact: true }).click();
   const form = page.locator('#account-form');
   await form.getByLabel('Supplier bill number').fill('INVOICE-' + suffix);
@@ -3093,9 +4726,7 @@ test('purchase bill searches saved suppliers and adds a supplier without losing 
 test('Accounts adds and links a new customer from the project customer form', async ({ page }) => {
   await login(page);
   await navigate(page, 'Accounts');
-  const section = page.locator('#accounts-section-picker');
-  if (await section.isVisible()) await section.selectOption('Customers');
-  else await page.locator('[data-account-tab="Customers"]').click();
+  await openAccountsSection(page, 'Customers');
   const link = page.getByRole('button', { name: 'Link customer', exact: true }).first();
   const projectId = await link.getAttribute('data-customer-link-project');
   await link.click();
@@ -3131,6 +4762,7 @@ test('Accounts accepts three decimals on bill quantities, prices and percentage 
     name: 'Precision supplier ' + suffix,
   });
   await navigate(page, 'Accounts');
+  await openAccountsSection(page, 'Purchases');
   await page.getByRole('button', { name: '+ Purchase bill', exact: true }).click();
   const form = page.locator('#account-form');
   await form.locator('[name="party_id"]').selectOption(supplier.id);
@@ -3158,13 +4790,8 @@ test('Treasury registers an LC, attaches a document and previews a bank statemen
   await login(page);
   const suffix = randomUUID().slice(0, 8);
   await navigate(page, 'Accounts');
-  const selectSection = async (name) => {
-    const picker = page.locator('#accounts-section-picker');
-    await expect(picker).toBeAttached();
-    if (await picker.isVisible()) await picker.selectOption(name);
-    else await page.locator('[data-account-tab]').filter({ hasText: name }).click();
-  };
-  await page.locator('.accounts-heading [data-bank-directory]').click();
+  const selectSection = (name) => openAccountsSection(page, name);
+  await selectSection('Bank accounts');
   await page.getByRole('button', { name: '+ Bank account', exact: true }).click();
   let form = page.locator('#account-form');
   await form.getByLabel('Bank name').fill('Test Bank');

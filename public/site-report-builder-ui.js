@@ -1,4 +1,8 @@
-import { formatQuantity } from './ui-utils.js';
+import { workStageOptions } from './work-stage-selection.js';
+import { canReviewSubmission } from './review-access.js';
+import { formatQuantity, kathmanduToday } from './ui-utils.js';
+import { siteReportTables } from './daily-site-report-format.js';
+import { openSiteReportEditor } from './site-report-editor.js';
 const esc = (value) =>
   String(value ?? '').replace(
     /[&<>"']/g,
@@ -19,42 +23,113 @@ export async function loadSiteReportBuilder({
   enhanceDataTables,
   csrf,
   company,
+  entry,
+  canViewHistory = false,
+  openHistory,
+  approvalOnly = false,
 }) {
   if (!root) return;
   let result;
+  const entryContext = entry?.stage || entry?.task;
+  const defaultProject = projects.some((project) => project.id === entry?.projectId)
+    ? entry.projectId
+    : projects.length === 1
+      ? projects[0].id
+      : '';
+  let selectedProject = defaultProject;
+  let selectedDate = kathmanduToday();
+  const canEdit = (report) =>
+    report.status === 'Draft' &&
+    (result.can_verify || (result.can_create && report.created_by === user.id));
   const projectName = (id) => projects.find((project) => project.id === id)?.name || 'Project';
   const reload = async () => {
     result = await api('site-report-builder');
     draw();
   };
   const draw = () => {
-    root.innerHTML = `<div class="page-heading"><div><h1>Daily site-report builder</h1><p class="sub">Generate a reviewed management report from the day’s site registers</p></div></div><section class="card report-builder-create"><div class="card-head"><div><h2>Generate report snapshot</h2><p>Choose a project and day. Source records are captured into an immutable version.</p></div></div><form id="site-report-generate"><label class="field">Project<select name="project_id" required><option value="">Choose project</option>${projects.map((project) => `<option value="${project.id}">${esc(project.code + ' · ' + project.name)}</option>`).join('')}</select></label><label class="field">Report date<input name="report_date" type="date" max="${new Date(Date.now() + 20700000).toISOString().slice(0, 10)}" required></label><button class="btn" ${result.can_create ? '' : 'disabled'}>Generate draft</button></form></section><section class="card"><div class="card-head"><div><h2>Generated site reports</h2><p>Draft, review, approval and downloadable document history</p></div></div><div class="table-wrap"><table><thead><tr><th>Project / date</th><th>Version</th><th>Captured records</th><th>Prepared by</th><th>Status</th><th></th></tr></thead><tbody>${
-      result.records
+    root.innerHTML = `<div class="page-heading"><div><h1>Daily Site Report</h1><p class="sub">Generate, verify and approve the report for a project and date.</p></div>${canViewHistory ? '<button type="button" class="btn secondary" id="site-report-history">Daily progress history</button>' : ''}</div><section class="card report-builder-create"><div class="card-head"><div><h2>Generate daily report</h2><p>Attendance, timeline activity, store records and equipment logs fill the draft for the selected day.</p></div></div><form id="site-report-generate"><label class="field">Project<select name="project_id" required><option value="">Choose project</option>${projects.map((project) => `<option value="${project.id}">${esc(project.code + ' · ' + project.name)}</option>`).join('')}</select></label><label class="field">Report date<input name="report_date" type="date" max="${kathmanduToday()}" required></label>${!entryContext && result.work_stages?.length ? '<label class="field report-package-field" hidden>Work package<select name="milestone_id" aria-label="Work package"></select></label>' : ''}${entryContext && defaultProject ? `<p class="accounts-note wide">From ${entry.stage ? 'stage' : 'task'} <strong>${esc(entryContext.title)}</strong></p>` : ''}<button class="btn" ${result.can_create ? '' : 'disabled'}>Generate draft</button></form></section><section class="card"><div class="card-head"><div><h2>Generated site reports</h2><p>Draft, review, approval and downloadable document history</p></div></div><div class="table-wrap"><table><thead><tr><th>Project / date</th><th>Version</th><th>Captured records</th><th>Prepared by</th><th>Status</th><th></th></tr></thead><tbody>${
+      (approvalOnly
+        ? result.records.filter(
+            (report) =>
+              report.status === 'Pending' &&
+              canReviewSubmission(user, report.created_by, report.verified_by),
+          )
+        : result.records
+      )
         .map(
           (report) =>
-            `<tr><td><strong>${esc(projectName(report.project_id))}</strong><small>${day(report.report_date)}</small></td><td>v${report.version}<small>Edit revision ${report.revision}</small></td><td>${report.snapshot.progress.length} progress · ${report.snapshot.labour.summary.workers} workers · ${report.snapshot.equipment.length} equipment · ${report.snapshot.materials.length} material movements</td><td>${esc(report.created_by_name)}<small>${day(report.created_at)}</small></td><td>${badge(report.status)}</td><td><button class="linkbutton" data-site-report="${report.id}">Open report</button></td></tr>`,
+            `<tr><td><strong>${esc(projectName(report.project_id))}</strong><small>${day(report.report_date)}</small></td><td>v${report.version}<small>Edit revision ${report.revision}</small></td><td>${(report.activity_lines || report.snapshot.works || report.snapshot.progress).length} work lines · ${report.snapshot.labour.summary.workers} workers · ${report.snapshot.equipment.length} equipment · ${report.snapshot.materials.length} material movements</td><td>${esc(report.created_by_name)}<small>${day(report.created_at)}</small></td><td>${badge(report.status)}</td><td><button class="linkbutton" data-site-report="${report.id}">Open report</button></td></tr>`,
         )
         .join('') || '<tr><td colspan="6" class="empty">No generated site reports yet.</td></tr>'
     }</tbody></table></div></section>`;
     const form = root.querySelector('#site-report-generate');
-    form.elements.report_date.value = new Date(Date.now() + 20700000).toISOString().slice(0, 10);
+    if (approvalOnly) {
+      root.querySelector('.page-heading')?.remove();
+      root.querySelector('.report-builder-create')?.remove();
+    }
+    if (approvalOnly) return bindReports();
+    form.elements.report_date.value = selectedDate;
+    form.elements.project_id.value = selectedProject;
+    form.elements.project_id.disabled = Boolean(entryContext && defaultProject);
+    const packagePicker = form.elements.milestone_id;
+    if (packagePicker) {
+      const drawPackages = () => {
+        const permitted = result.work_stages.filter(
+          (stage) => stage.is_work_package && stage.project_id === form.elements.project_id.value,
+        );
+        const { stages, preferred } = workStageOptions(permitted, form.elements.report_date.value, {
+          historical: form.elements.report_date.value < kathmanduToday(),
+        });
+        const previous = packagePicker.value;
+        packagePicker.closest('label').hidden = !stages.length;
+        packagePicker.innerHTML =
+          '<option value="">Whole project</option>' +
+          stages
+            .map((stage) => `<option value="${esc(stage.id)}">${esc(stage.title)}</option>`)
+            .join('');
+        packagePicker.value = stages.some((stage) => stage.id === previous)
+          ? previous
+          : preferred.length === 1
+            ? preferred[0].id
+            : '';
+      };
+      form.elements.project_id.addEventListener('change', drawPackages);
+      form.elements.report_date.addEventListener('change', drawPackages);
+      drawPackages();
+    }
+    root.querySelector('#site-report-history')?.addEventListener('click', openHistory);
     form.onsubmit = async (event) => {
       event.preventDefault();
       event.submitter.disabled = true;
       try {
-        const report = await api(
-          'site-report-builder',
-          'POST',
-          Object.fromEntries(new FormData(form)),
-        );
+        selectedProject = form.elements.project_id.value;
+        selectedDate = form.elements.report_date.value;
+        const report = await api('site-report-builder', 'POST', {
+          project_id: selectedProject,
+          report_date: selectedDate,
+          resume: true,
+          ...(entry?.stage || packagePicker?.value
+            ? { milestone_id: entry?.stage?.id || packagePicker.value }
+            : {}),
+          ...(entry?.task ? { task_id: entry.task.id } : {}),
+        });
         await reload();
-        open(report.id);
-        toast('Site report draft generated');
+        if (!root.isConnected) return;
+        if (entryContext && canEdit(report) && report.day_status !== 'No work') {
+          edit(report, 'activity');
+          toast('Daily Site Report draft opened');
+        } else {
+          open(report.id);
+          toast(report.status === 'Draft' ? 'Site report draft opened' : 'Existing report opened');
+        }
       } catch (error) {
         toast(error.message);
         event.submitter.disabled = false;
       }
     };
+    bindReports();
+  };
+  const bindReports = () => {
     root
       .querySelectorAll('[data-site-report]')
       .forEach((button) => (button.onclick = () => open(button.dataset.siteReport)));
@@ -70,27 +145,31 @@ export async function loadSiteReportBuilder({
     const report = result.records.find((item) => item.id === id);
     if (!report) return;
     const snapshot = report.snapshot;
-    const editable = report.status === 'Draft' && report.created_by === user.id;
+    const editable = canEdit(report);
+    const verifiable = report.status === 'Draft' && result.can_verify;
+    const noWork = report.day_status === 'No work';
     const reviewable =
-      report.status === 'Pending' && result.can_review && report.created_by !== user.id;
+      report.status === 'Pending' &&
+      result.can_review &&
+      canReviewSubmission(user, report.created_by, report.verified_by);
+    const formatPreview = siteReportTables(report)
+      .map((table) => {
+        const headers = table.fields.map((field) => field[1]);
+        if (table.numbered) headers.unshift('S.N.');
+        const rows = table.rows.map((row, index) => {
+          const cells = table.numbered
+            ? [table.key === 'labour' && index === table.rows.length - 1 ? '' : index + 1, ...row]
+            : row;
+          return `<tr>${cells.map((value) => `<td>${esc(value)}</td>`).join('')}</tr>`;
+        });
+        return section(
+          table.letter + ' · ' + table.title,
+          `<div class="table-wrap"><table class="daily-site-format-table"><thead><tr>${headers.map((label) => `<th scope="col">${esc(label)}</th>`).join('')}</tr></thead><tbody>${rows.join('') || `<tr><td colspan="${headers.length}">None recorded.</td></tr>`}</tbody></table></div>`,
+        );
+      })
+      .join('');
     modal(
-      `<div class="site-report-preview"><div class="modal-header"><div><h2>Daily site management report</h2><p>${esc(snapshot.project.name)} · ${day(report.report_date)} · Version ${report.version}</p></div><button data-close aria-label="Close">×</button></div><div class="detail-body"><div class="report-title"><h2>${esc(snapshot.project.code)} · ${esc(snapshot.project.location || '')}</h2>${badge(report.status)}</div><div class="report-facts"><div><small>Detailed activities</small><b>${(report.activity_lines || []).length}</b></div><div><small>Workers captured</small><b>${snapshot.labour.summary.workers}</b></div><div><small>Equipment logs</small><b>${snapshot.equipment.length}</b></div><div><small>Photo evidence</small><b>${snapshot.photos.length}</b></div></div>${section('Executive summary', `<p class="report-notes">${esc(report.executive_summary) || 'No summary entered.'}</p>`)}${section(
-        'Detailed work progress',
-        structuredRows(
-          report.activity_lines,
-          (row) =>
-            `<strong>${esc(row.activity)}${row.location ? ` · ${esc(row.location)}` : ''}</strong><small>${esc(row.work_package || 'No work package')} · planned ${quantity(row.planned_quantity, row.unit)} · achieved ${quantity(row.achieved_quantity, row.unit)} · variance ${quantity(row.variance, row.unit)}</small><p>${esc(row.remarks)}</p>`,
-          'No detailed activities.',
-        ),
-      )}${section('Labour & attendance', `<p>${snapshot.labour.summary.entries} entries · ${snapshot.labour.summary.hours} regular hours · ${snapshot.labour.summary.overtime_hours} overtime hours</p>${snapshot.labour.rows.map((row) => `<article><strong>${esc(row.worker_name)} · ${esc(row.trade)}</strong><small>${esc(row.attendance_status)} · ${esc(row.verification_status)}</small><p>${esc(row.work_description)}</p></article>`).join('') || '<p>No accessible individual attendance.</p>'}`)}${section('Equipment', snapshot.equipment.map((row) => `<article><strong>${esc(row.name)} · ${esc(row.status)}</strong><small>${esc(row.approval_status)} · fuel ${formatQuantity(row.fuel_quantity)} L</small><p>${esc(row.work_description)}</p></article>`).join('') || '<p>No equipment logs.</p>')}${section('Materials', snapshot.materials.map((row) => `<article><strong>${esc(row.material_name)} · ${esc(row.type)}</strong><small>${formatQuantity(row.quantity)} ${esc(row.unit)} · ${esc(row.reference)}</small></article>`).join('') || '<p>No material movements.</p>')}${section('Safety & quality', [...snapshot.safety, ...snapshot.quality].map((row) => `<article><strong>${esc(row.kind)} · ${esc(row.title)}</strong><small>${esc(row.status)} · ${esc(row.responsible_person)}</small></article>`).join('') || '<p>No safety or quality activity captured.</p>')}${section(
-        'Delays / blockers',
-        structuredRows(
-          report.delays,
-          (row) =>
-            `<strong>${esc(row.category)} · ${esc(row.description)}</strong><small>${esc(row.status)} · ${esc(row.lost_hours ?? 0)} lost hour(s) · owner: ${esc(row.owner || 'Not assigned')}</small><p>${esc(row.corrective_action)}</p>`,
-          esc(report.delay_notes) || 'None entered.',
-        ),
-      )}${section(
+      `<div class="site-report-preview"><div class="modal-header"><div><h2 id="site-report-preview-title">Daily Site Report</h2><p>${esc(snapshot.project.name)} · ${day(report.report_date)} · Version ${report.version}</p></div><button data-close aria-label="Close">×</button></div><div class="detail-body"><div class="report-title"><h2>${esc(snapshot.project.code)} · ${esc(snapshot.project.location || '')}</h2>${badge(report.status)}</div><p>Client: ${esc(snapshot.project.client || '—')} · Contract No: ${esc(snapshot.project.code)}</p><div class="report-facts"><div><small>Prepared by</small><b>${esc(report.created_by_name)}</b></div><div><small>Verified and submitted by</small><b>${esc(report.verified_by_name || '—')}</b></div><div><small>${report.status === 'Rejected' ? 'Reviewed by' : 'Approved by'}</small><b>${esc(report.reviewed_by_name || '—')}</b></div></div>${report.status === 'Draft' && result.can_mark_no_work ? `<button type="button" class="btn secondary" id="site-report-day-status">${noWork ? 'Restore work section' : 'Mark no work'}</button>` : ''}${formatPreview}${noWork ? '' : section('Site summary', `<p class="report-notes">${esc(report.executive_summary)}</p>`)}${section('Safety & quality', [...snapshot.safety, ...snapshot.quality].map((row) => `<article><strong>${esc(row.kind)} · ${esc(row.title)}</strong><small>${esc(row.status)} · ${esc(row.responsible_person)}</small></article>`).join('') || '<p>No safety or quality activity captured.</p>')}${section(
         'Site instructions',
         structuredRows(
           report.site_instructions,
@@ -110,16 +189,54 @@ export async function loadSiteReportBuilder({
         'Photo evidence',
         `<div class="site-report-photos">${
           snapshot.photos
-            .filter((photo) => photo.type.startsWith('image/'))
-            .map(
-              (photo) =>
-                `<figure><img src="/api/report-media/${esc(photo.id)}" alt="${esc(photo.caption || photo.name)}"><figcaption>${esc(photo.caption || photo.name)}</figcaption></figure>`,
-            )
-            .join('') || '<p>No photos attached to daily progress records.</p>'
+            .map((photo) => {
+              const path =
+                '/api/report-media/' +
+                esc(photo.id) +
+                (photo.report_id === report.id ? '?site_report_id=' + esc(report.id) : '');
+              const label = esc(photo.caption || photo.name);
+              const media = photo.type.startsWith('image/')
+                ? `<img src="${path}" alt="${label}" loading="lazy">`
+                : `<video src="${path}" controls playsinline preload="metadata" aria-label="${label}"></video>`;
+              return `<figure>${media}<figcaption>${label}</figcaption></figure>`;
+            })
+            .join('') || '<p>No photos or videos attached.</p>'
         }</div>`,
-      )}${report.review_note ? section('Review note', `<p>${esc(report.review_note)}</p><small>${esc(report.reviewed_by_name)} · ${day(report.reviewed_at)}</small>`) : ''}</div><div class="modal-footer site-report-actions"><a class="btn secondary" href="/api/site-report-builder/${report.id}/file?format=pdf" download>Download PDF</a><a class="btn secondary" href="/api/site-report-builder/${report.id}/file?format=xlsx" download>Download Excel</a>${editable ? '<button class="btn secondary" id="site-report-edit">Edit narrative</button><button class="btn" id="site-report-submit">Submit for review</button>' : ''}${reviewable ? '<button class="btn secondary danger" id="site-report-reject">Reject</button><button class="btn" id="site-report-approve">Approve</button>' : ''}</div></div>`,
+      )}${report.verification_note ? section('Verification note', `<p>${esc(report.verification_note)}</p>`) : ''}${report.review_note ? section('Review note', `<p>${esc(report.review_note)}</p><small>${esc(report.reviewed_by_name)} · ${day(report.reviewed_at)}</small>`) : ''}</div><div class="modal-footer site-report-actions">${report.status === 'Approved' ? `<a class="btn" href="/api/site-report-builder/${report.id}/file?format=pdf" download>Download approved PDF</a>` : ''}<a class="btn secondary" href="/api/site-report-builder/${report.id}/file?format=xlsx" download>Download Excel</a>${editable ? '<button class="btn secondary" id="site-report-edit">Edit report</button><button class="btn secondary" id="site-report-refresh-sources">Refresh from registers</button>' : ''}${verifiable ? '<button class="btn" id="site-report-submit">Verify &amp; submit for approval</button>' : ''}${reviewable ? '<button class="btn secondary danger" id="site-report-reject">Reject</button><button class="btn" id="site-report-approve">Approve</button>' : ''}</div></div>`,
     );
+    const dialog = document.querySelector('.site-report-preview').closest('.modal');
+    dialog.classList.add('daily-report-preview');
+    dialog.removeAttribute('aria-label');
+    dialog.setAttribute('aria-labelledby', 'site-report-preview-title');
     document.querySelector('#site-report-edit')?.addEventListener('click', () => edit(report));
+    document
+      .querySelector('#site-report-refresh-sources')
+      ?.addEventListener('click', async (event) => {
+        if (
+          !confirm(
+            'Refresh attendance, equipment, materials, work and inspections from the registers? This replaces edits in those sections.',
+          )
+        )
+          return;
+        const button = event.currentTarget;
+        button.disabled = true;
+        try {
+          await api('site-report-builder/' + report.id, 'PATCH', {
+            action: 'refresh_sources',
+            revision: report.revision,
+          });
+          close();
+          await reload();
+          open(report.id);
+          toast('Draft refreshed from site records');
+        } catch (error) {
+          toast(error.message);
+          button.disabled = false;
+        }
+      });
+    document
+      .querySelector('#site-report-day-status')
+      ?.addEventListener('click', () => setDayStatus(report));
     document
       .querySelector('#site-report-submit')
       ?.addEventListener('click', () => act(report, 'submit'));
@@ -130,84 +247,75 @@ export async function loadSiteReportBuilder({
       .querySelector('#site-report-reject')
       ?.addEventListener('click', () => act(report, 'reject'));
   };
-  const edit = (report) => {
-    const activityRow = (row = {}) =>
-      `<div class="dpr-row" data-kind="activity"><label class="field">Activity<input name="activity" maxlength="300" value="${esc(row.activity)}" required></label><label class="field">Location / chainage<input name="location" maxlength="200" value="${esc(row.location)}"></label><label class="field">Work package / BOQ<input name="work_package" maxlength="200" value="${esc(row.work_package)}"></label><label class="field">Planned quantity<input name="planned_quantity" type="number" min="0" step="any" value="${esc(row.planned_quantity)}"></label><label class="field">Achieved quantity<input name="achieved_quantity" type="number" min="0" step="any" value="${esc(row.achieved_quantity)}"></label><label class="field">Unit<input name="unit" maxlength="40" value="${esc(row.unit)}"></label><label class="field">Responsible person<input name="responsible_person" maxlength="160" value="${esc(row.responsible_person)}"></label><label class="field wide">Remarks<textarea name="remarks" rows="2">${esc(row.remarks)}</textarea></label><input type="hidden" name="source_report_id" value="${esc(row.source_report_id)}"><button type="button" class="linkbutton danger" data-remove-row>Remove activity</button></div>`;
-    const delayRow = (row = {}) =>
-      `<div class="dpr-row" data-kind="delay"><label class="field">Category<select name="category">${['Material', 'Labour', 'Equipment', 'Drawing', 'Weather', 'Client', 'Subcontractor', 'Other'].map((item) => `<option ${row.category === item ? 'selected' : ''}>${item}</option>`).join('')}</select></label><label class="field wide">Description<textarea name="description" rows="2" required>${esc(row.description)}</textarea></label><label class="field">Affected activity<input name="affected_activity" value="${esc(row.affected_activity)}"></label><label class="field">Lost hours<input name="lost_hours" type="number" min="0" step="any" value="${esc(row.lost_hours)}"></label><label class="field">Owner<input name="owner" value="${esc(row.owner)}"></label><label class="field">Target date<input name="target_date" type="date" value="${esc(row.target_date)}"></label><label class="field">Status<select name="status"><option ${row.status !== 'Resolved' ? 'selected' : ''}>Open</option><option ${row.status === 'Resolved' ? 'selected' : ''}>Resolved</option></select></label><label class="field wide">Corrective action<textarea name="corrective_action" rows="2">${esc(row.corrective_action)}</textarea></label><button type="button" class="linkbutton danger" data-remove-row>Remove delay</button></div>`;
-    const instructionRow = (row = {}) =>
-      `<div class="dpr-row" data-kind="instruction"><label class="field">Reference<input name="reference" value="${esc(row.reference)}"></label><label class="field wide">Instruction / decision<textarea name="instruction" rows="2" required>${esc(row.instruction)}</textarea></label><label class="field">Issued by<input name="issued_by" value="${esc(row.issued_by)}"></label><label class="field">Responsible person<input name="responsible_person" value="${esc(row.responsible_person)}"></label><label class="field">Action due<input name="action_due" type="date" value="${esc(row.action_due)}"></label><label class="field">Status<select name="status"><option ${row.status !== 'Closed' ? 'selected' : ''}>Open</option><option ${row.status === 'Closed' ? 'selected' : ''}>Closed</option></select></label><button type="button" class="linkbutton danger" data-remove-row>Remove instruction</button></div>`;
-    const planRow = (row = {}) =>
-      `<div class="dpr-row" data-kind="plan"><label class="field">Activity<input name="activity" value="${esc(row.activity)}" required></label><label class="field">Location<input name="location" value="${esc(row.location)}"></label><label class="field">Planned quantity<input name="planned_quantity" type="number" min="0" step="any" value="${esc(row.planned_quantity)}"></label><label class="field">Unit<input name="unit" value="${esc(row.unit)}"></label><label class="field">Planned workers<input name="planned_workers" type="number" min="0" step="1" value="${esc(row.planned_workers)}"></label><label class="field">Responsible person<input name="responsible_person" value="${esc(row.responsible_person)}"></label><label class="field wide">Required materials / equipment<textarea name="materials_equipment" rows="2">${esc(row.materials_equipment)}</textarea></label><button type="button" class="linkbutton danger" data-remove-row>Remove plan</button></div>`;
-    modal(
-      `<form id="site-report-edit-form"><div class="modal-header"><h2>Edit detailed daily report</h2><button data-close aria-label="Close">×</button></div><div class="form-grid"><label class="field wide">Executive summary<textarea name="executive_summary" rows="4" maxlength="4000" required>${esc(report.executive_summary)}</textarea></label><div class="wide dpr-editor"><h3>Work activities</h3><div data-rows="activity">${(report.activity_lines || []).map(activityRow).join('')}</div><button type="button" class="btn secondary" data-add="activity">+ Activity</button><h3>Delays and blockers</h3><div data-rows="delay">${(report.delays || []).map(delayRow).join('')}</div><button type="button" class="btn secondary" data-add="delay">+ Delay</button><h3>Site instructions and decisions</h3><div data-rows="instruction">${(report.site_instructions || []).map(instructionRow).join('')}</div><button type="button" class="btn secondary" data-add="instruction">+ Instruction</button><h3>Tomorrow's plan</h3><div data-rows="plan">${(report.tomorrow_plan || []).map(planRow).join('')}</div><button type="button" class="btn secondary" data-add="plan">+ Planned activity</button></div><label class="field wide">Additional delay notes<textarea name="delay_notes" rows="3" maxlength="4000">${esc(report.delay_notes)}</textarea></label><label class="field wide">Additional look-ahead notes<textarea name="lookahead" rows="3" maxlength="4000">${esc(report.lookahead)}</textarea></label><p class="accounts-note wide">Labour, equipment, materials, safety and quality remain immutable source snapshots.</p></div><p class="form-error" id="site-report-error"></p><div class="modal-footer"><button type="button" class="btn secondary" data-close>Cancel</button><button class="btn">Save detailed report</button></div></form>`,
-    );
-    const form = document.querySelector('#site-report-edit-form');
-    const templates = {
-      activity: activityRow,
-      delay: delayRow,
-      instruction: instructionRow,
-      plan: planRow,
-    };
-    form.querySelectorAll('[data-add]').forEach(
-      (button) =>
-        (button.onclick = () => {
-          form
-            .querySelector(`[data-rows="${button.dataset.add}"]`)
-            .insertAdjacentHTML('beforeend', templates[button.dataset.add]());
-        }),
-    );
-    form.onclick = (event) =>
-      event.target.closest('[data-remove-row]')?.closest('.dpr-row')?.remove();
-    const collect = (kind) =>
-      [...form.querySelectorAll(`[data-kind="${kind}"]`)].map((row) =>
-        Object.fromEntries(
-          [...row.querySelectorAll('[name]')].map((input) => [input.name, input.value]),
-        ),
-      );
-    form.onsubmit = async (event) => {
-      event.preventDefault();
-      event.submitter.disabled = true;
-      try {
-        await api('site-report-builder/' + report.id, 'PATCH', {
-          action: 'save',
-          revision: report.revision,
-          ...Object.fromEntries(new FormData(event.target)),
-          activity_lines: collect('activity'),
-          delays: collect('delay'),
-          site_instructions: collect('instruction'),
-          tomorrow_plan: collect('plan'),
-        });
-        close();
-        await reload();
-        open(report.id);
-        toast('Report narrative saved');
-      } catch (error) {
-        document.querySelector('#site-report-error').textContent = error.message;
-        event.submitter.disabled = false;
-      }
-    };
-  };
+  const edit = (report, initialSection) =>
+    openSiteReportEditor({
+      report,
+      initialSection,
+      modal,
+      api,
+      onBack: () => open(report.id),
+      onSaved: (saved) => {
+        result.records = result.records.map((row) => (row.id === saved.id ? saved : row));
+        draw();
+        open(saved.id);
+        toast('Daily report saved');
+      },
+    });
   const act = async (report, action) => {
-    const review_note = ['approve', 'reject'].includes(action)
-      ? prompt(action === 'reject' ? 'Rejection reason:' : 'Approval note (optional):') || ''
-      : '';
-    if (action === 'reject' && !review_note) return;
+    const note = prompt(
+      {
+        submit: 'Verify and submit this report for approval. Add a verification note if needed.',
+        approve: 'Approve this report and release its PDF. Add an approval note if needed.',
+        reject: 'Enter the rejection reason.',
+      }[action],
+      '',
+    );
+    if (note === null || (action === 'reject' && !note.trim())) return;
     try {
       await api('site-report-builder/' + report.id, 'PATCH', {
         action,
         revision: report.revision,
-        review_note,
+        review_note: note,
+        verification_note: note,
       });
       close();
       await reload();
+      open(report.id);
       toast(`Report ${{ submit: 'submitted', approve: 'approved', reject: 'rejected' }[action]}`);
+    } catch (error) {
+      toast(error.message);
+    }
+  };
+  const setDayStatus = async (report) => {
+    const noWork = report.day_status === 'No work';
+    let reason = '';
+    if (noWork) {
+      if (!confirm('Restore the work section from the saved report?')) return;
+    } else {
+      reason = prompt(
+        'Why was no work performed? Attendance, stock and equipment will still appear in the report.',
+        '',
+      );
+      if (reason === null || !reason.trim()) return;
+    }
+    try {
+      await api('site-report-builder/' + report.id, 'PATCH', {
+        action: 'day_status',
+        revision: report.revision,
+        day_status: noWork ? 'Normal' : 'No work',
+        no_work_reason: reason,
+      });
+      close();
+      await reload();
+      open(report.id);
+      toast(noWork ? 'Work section restored' : 'Day marked as no work');
     } catch (error) {
       toast(error.message);
     }
   };
   try {
     await reload();
+    if (root.isConnected && entry?.reportId) open(entry.reportId);
   } catch (error) {
     root.innerHTML = `<p class="form-error">${esc(error.message)}</p>`;
   }

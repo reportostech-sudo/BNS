@@ -1,3 +1,4 @@
+import { canReviewSubmission } from './public/review-access.js';
 import { fieldReceipt } from './field-receipt.js';
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
@@ -192,7 +193,7 @@ export async function createQuality({ pool, memory }) {
             row = structuredClone(existing);
             if (body.action === 'review') {
               if (!can(user, 'approve:quality')) fail('Quality approval access denied', 403);
-              if (row.requested_by === user.id || row.updated_by === user.id)
+              if (!canReviewSubmission(user, row.requested_by, row.updated_by))
                 fail('A different authorized user must review this work', 403);
               if (!['Requested', 'Ready for reinspection'].includes(row.status))
                 fail('Inspection is not awaiting review', 409);

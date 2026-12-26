@@ -1,3 +1,8 @@
+import {
+  stagePackageModel,
+  packageRowsByStatus,
+  percent as sharePercent,
+} from '../public/stage-packages.js';
 import { stageCalendars, stageDayCount } from '../public/stage-calendar.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,6 +14,7 @@ test('two-week look-ahead includes overdue work and near-term stages, plus all b
     today: () => '2026-10-29',
     date: (v) => String(v || '').slice(0, 10),
     esc: (v) => String(v ?? ''),
+    sharePercent,
     timelineData: [
       {
         id: 'a',
@@ -64,18 +70,55 @@ test('two-week look-ahead includes overdue work and near-term stages, plus all b
     ),
     ctx,
   );
-  const html = ctx.scheduleControlHtml('p');
+  const stages = ctx.timelineData
+    .filter((stage) => stage.project_id === 'p')
+    .map((stage) => ({
+      ...stage,
+      depth: 0,
+      displayProgress: stage.progress,
+    }));
+  const parent = stages.find((stage) => stage.id === 'e');
+  const firstChild = {
+    id: 'pkg',
+    project_id: 'p',
+    title: 'Install fencing',
+    depth: 1,
+    progress: 20,
+    displayProgress: 20,
+    start_date: '2026-10-10',
+    end_date: '2026-10-15',
+  };
+  const html = ctx.scheduleControlHtml(stages, {
+    parentStage: () => null,
+    progressFor: () => null,
+  });
   assert.match(html, /2026-10-29 to 2026-11-11/);
   assert.match(html, /Overdue clearance/);
   assert.match(html, /Upcoming foundation/);
   assert.match(html, /Waiting: Overdue clearance/);
   assert.match(html, /Future blocked stage/);
   assert.doesNotMatch(html, /SECRET|Completed stage/);
+
+  parent.project_share = 3;
+  const grouped = ctx.scheduleControlHtml([...stages, firstChild], {
+    parentStage: (stage) => (stage.id === firstChild.id ? parent : null),
+    progressFor: () => ({ weight: 25 }),
+    packageFor: (stage) =>
+      stage.id === firstChild.id ? { parent_code: 'stage-code' } : { code: 'stage-code' },
+  });
+  assert(grouped.indexOf('Completed stage') < grouped.indexOf('Install fencing'));
+  assert.match(grouped, /3% of the whole project/);
+  assert.match(grouped, /25% of this stage/);
+  assert.match(grouped, /20% package complete/);
+  assert.match(grouped, /Under Completed stage/);
 });
-test('timeline cards show the linked package without revealing packages from other projects', () => {
+test('timeline cards show packages under their main stage without exposing other projects', () => {
   const ctx = {
     stageCalendars,
     stageDayCount,
+    stagePackageModel,
+    packageRowsByStatus,
+    sharePercent,
     timelineData: [
       {
         id: 'm',
@@ -92,10 +135,23 @@ test('timeline cards show the linked package without revealing packages from oth
     workPackageData: {
       packages: [
         { id: 'c', project_id: 'p', code: 'WP-0001', name: 'Foundation' },
-        { id: 'other', project_id: 'q', code: 'SECRET', name: 'Private package' },
+        {
+          id: 'child',
+          project_id: 'p',
+          code: 'WP-0002',
+          name: 'Footing excavation',
+          parent_code: 'WP-0001',
+        },
+        {
+          id: 'other',
+          project_id: 'q',
+          code: 'SECRET',
+          name: 'Private package',
+          parent_code: 'WP-0001',
+        },
       ],
     },
-    project: () => ({ start_date: '2026-10-29', end_date: '2026-12-31' }),
+    project: () => ({ id: 'p', start_date: '2026-10-29', end_date: '2026-12-31' }),
     today: () => '2026-10-29',
     date: (v) => String(v || '').slice(0, 10),
     esc: (v) => String(v ?? ''),
@@ -104,21 +160,24 @@ test('timeline cards show the linked package without revealing packages from oth
     data: { expenses: [], daily_reports: [] },
     scheduleControlHtml: () => '',
     projectGanttHtml: () => '',
+    timelineSharePlan: () => '',
+    workPackagesHtml: () => '',
   };
   ctx.timelineData[0].cost_code_id = 'c';
   vm.createContext(ctx);
   vm.runInContext(
     source.slice(
-      source.indexOf('function projectTimelineHtml('),
+      source.indexOf('function timelineStagePackages('),
       source.indexOf('function bindProjectTimeline('),
     ),
     ctx,
   );
   const html = ctx.projectTimelineHtml('p');
-  assert.match(html, /WP-0001 · Foundation/);
+  assert.match(html, /Work packages for Footings/);
+  assert.match(html, /Footing excavation/);
   assert.doesNotMatch(html, /SECRET|Private package/);
   ctx.timelineData[0].cost_code_id = null;
-  assert.match(ctx.projectTimelineHtml('p'), /General project stage/);
+  assert.match(ctx.projectTimelineHtml('p'), /No open work packages/);
   ctx.timelineData[0].progress = 100;
   const done = ctx.projectTimelineHtml('p');
   assert.match(done, /100% completed/);
@@ -127,64 +186,22 @@ test('timeline cards show the linked package without revealing packages from oth
   ctx.timelineData[0].progress = 50;
   assert.doesNotMatch(ctx.projectTimelineHtml('p'), /completed-stage-title/);
 });
-test('daily report shortcut prepares an editable stage-linked draft without submitting', async () => {
-  const fields = Object.fromEntries(
-    ['project_id', 'milestone_id', 'activity', 'notes'].map((k) => [
-      k,
-      { value: '', dispatchEvent() {} },
-    ]),
-  );
-  let created = '';
-  const calls = [];
+test('daily report shortcut opens the Daily Site Report for the selected stage', () => {
+  let entry;
   const ctx = {
-    timelineData: [
-      {
-        id: 's',
-        project_id: 'p',
-        title: 'Foundation',
-        progress: 20,
-        start_date: '2026-11-01',
-        end_date: '2026-11-02',
-        start_time: '08:00',
-        end_time: '17:00',
-      },
-    ],
-    api: async (path, method) => {
-      calls.push({ path, method });
-      return {
-        messages: [
-          {
-            created_at: '2026-11-01T05:00:00Z',
-            actor_name: 'Supervisor',
-            message: 'Delivery confirmed',
-          },
-        ],
-      };
-    },
-    create: (type) => (created = type),
-    $: () => ({ elements: fields }),
-    Event: class {
-      constructor(type) {
-        this.type = type;
-      }
-    },
-    date: (v) => String(v || '').slice(0, 10),
-    today: () => '2026-11-01',
-    toast() {},
+    timelineData: [{ id: 's', project_id: 'p', title: 'Foundation' }],
+    openDailySiteReport: (options) => (entry = options),
   };
   vm.createContext(ctx);
   vm.runInContext(
     source.slice(
-      source.indexOf('async function createStageReport('),
-      source.indexOf('async function searchNavigate('),
+      source.indexOf('function createStageReport('),
+      source.indexOf('const materialNotificationSections'),
     ),
     ctx,
   );
-  await ctx.createStageReport('s');
-  assert.equal(created, 'daily_reports');
-  assert.equal(fields.project_id.value, 'p');
-  assert.equal(fields.milestone_id.value, 's');
-  assert.equal(fields.activity.value, 'Foundation');
-  assert.match(fields.notes.value, /Supervisor: Delivery confirmed/);
-  assert(calls.every((c) => !c.method));
+  ctx.createStageReport('s');
+  assert.equal(entry.projectId, 'p');
+  assert.equal(entry.stage.id, 's');
+  assert.equal(entry.stage.title, 'Foundation');
 });

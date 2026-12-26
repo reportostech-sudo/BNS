@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { can } from './access.js';
+import { canReportInsurance } from './equipment-insurance.js';
 import { vehicleJourneys } from './vehicle-journeys.js';
 import { trackerAlarmLabels } from './public/vehicle-alert-types.js';
 import { equipmentWorkSuggestions, workZoneFor } from './equipment-work-suggestions.js';
@@ -205,7 +206,7 @@ export function createVehicleMonitoring({ pool, memory, now = Date.now, gt06Port
     return db
       ? (
           await db.query(
-            `SELECT e.id,e.name,e.registration,e.project_id,e.assigned_user_id,e.active,e.meter_unit,
+            `SELECT e.id,e.name,e.registration,e.ownership,e.project_id,e.assigned_user_id,e.active,e.meter_unit,
             CASE WHEN e.project_id IS NULL THEN 'Head Office' ELSE p.name END AS project_name
             FROM equipment e LEFT JOIN projects p ON p.id=e.project_id
            WHERE ($1::uuid[] IS NULL OR e.project_id=ANY($1) OR (e.project_id IS NULL AND array_position($1::uuid[], NULL) IS NOT NULL)) ORDER BY e.name`,
@@ -351,6 +352,7 @@ export function createVehicleMonitoring({ pool, memory, now = Date.now, gt06Port
       : [null, null];
     return {
       can_manage: canManage,
+      can_report_insurance: canReportInsurance(user),
       gt06_port: gt06Port,
       vehicles: equipment
         .filter((vehicle) => byEquipment.has(vehicle.id))
@@ -376,6 +378,7 @@ export function createVehicleMonitoring({ pool, memory, now = Date.now, gt06Port
             equipment_id: vehicle.id,
             name: vehicle.name,
             registration: vehicle.registration,
+            ownership: vehicle.ownership,
             project_id: vehicle.project_id,
             project_name: vehicle.project_name,
             meter_unit: vehicle.meter_unit || 'Hours',
